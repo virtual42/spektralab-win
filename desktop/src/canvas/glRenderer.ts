@@ -1,3 +1,6 @@
+import type { DisplayDetail } from '../state/displayCache';
+import { inverseMatrix, MATRIX_IDENTITY, type Matrix3 } from '../shared/perspective';
+import { sourceMatrix } from '../shared/geometry';
 // glRenderer.ts — the canvas, in WebGL2 (the Mac's `Canvas/Renderer.swift`
 // + `canvasFragment` and `layer2` in Shaders.metal, folded into one pass).
 //
@@ -16,18 +19,19 @@
 // show exactly the canvas's frame.
 
 import { type Adjustments, CURVE_TABLE_SIZE, SRGB_MID_GREY, curveTables, layer2Uniforms } from '@shared/adjustments';
-import { type Geometry, type GeometryUniform, GEOMETRY_DEFAULT, outputPoint, uniform } from '@shared/geometry';
+import { type Geometry, type GeometryUniform, GEOMETRY_DEFAULT, uniform } from '@shared/geometry';
 import type { DisplaySpace } from '@shared/protocol';
 import type { RgbaImage } from '../host/client';
 import { previewSpace } from './colorSpace';
+import gradeColour from '../../../engine/src/shaders/vulkan/spk_grade_colour.glsl?raw';
+
+function shaderMatrix(m: Matrix3): Float32Array {
+  return new Float32Array([m[0]!,m[3]!,m[6]!,m[1]!,m[4]!,m[7]!,m[2]!,m[5]!,m[8]!]);
+}
 
 /** Source UV → the geometry already baked into a host frame, column-major. */
 export function processedImageMap(g: Geometry | undefined, native: { width: number; height: number }): Float32Array {
-  if (!g) return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-  const o = outputPoint(g, { x: 0, y: 0 }, native);
-  const x = outputPoint(g, { x: 1, y: 0 }, native);
-  const y = outputPoint(g, { x: 0, y: 1 }, native);
-  return new Float32Array([x.x - o.x, x.y - o.y, 0, y.x - o.x, y.y - o.y, 0, o.x, o.y, 1]);
+  return shaderMatrix(g ? inverseMatrix(sourceMatrix(g, native)) : MATRIX_IDENTITY);
 }
 
 const VERT = `#version 300 es
@@ -46,6 +50,11 @@ out vec4 outColor;
 
 uniform sampler2D uImage;
 uniform sampler2D uOriginal;
+uniform sampler2D uDetail;
+uniform usampler2D uDetail16;
+uniform bool uHasDetail;
+uniform bool uDetailWide;
+uniform vec4 uDetailRegion;
 uniform usampler2D uImage16;
 uniform usampler2D uOriginal16;
 uniform bool uImageWide;
@@ -55,6 +64,7 @@ uniform bool uHasImage;
 uniform bool uHasOriginal;
 uniform bool uImageProcessed;
 uniform mat3 uImageMap;
+uniform mat3 uStageToSource;
 uniform int uImageSpace;
 uniform int uOriginalSpace;
 uniform int uOutputSpace;
@@ -74,6 +84,9 @@ uniform vec2 gPixelRatio;
 uniform int gTurns;
 uniform int gFlips;
 uniform bool gActive;
+uniform mat3 gPerspective;
+uniform mat3 gFullMap;
+uniform bool gProjective;
 
 // crop being edited: dim outside it
 uniform bool uEditingCrop;
@@ -91,6 +104,15 @@ uniform float lExposure;
 uniform float lContrast;
 uniform float lBrightness;
 uniform float lSaturation;
+uniform float lVibrance;
+uniform bool lHslActive;
+uniform float lHslHue[8];
+uniform float lHslSat[8];
+uniform float lHslLum[8];
+uniform bool lMixerActive;
+uniform vec3 lMixR;
+uniform vec3 lMixG;
+uniform vec3 lMixB;
 uniform float lHighlights;
 uniform float lShadows;
 uniform float lBlack;
@@ -100,6 +122,7 @@ uniform vec3 lCbShadows;
 uniform vec3 lCbMidtones;
 uniform vec3 lCbHighlights;
 uniform vec4 lCbLum;
+uniform vec2 lCbShape;
 uniform float lVignetteAmount;
 uniform float lVignetteMid;
 uniform float lMidGrey;
@@ -120,6 +143,7 @@ vec3 sample16(usampler2D image, vec2 uv) {
 
 vec2 geometryMap(vec2 uv) {
   if (!gActive) return uv;
+  if(gProjective){vec3 p=gFullMap*vec3(uv,1.);return p.xy/p.z;}
   vec2 u = uv;
   if ((gFlips & 1) != 0) u.x = 1.0 - u.x;
   if ((gFlips & 2) != 0) u.y = 1.0 - u.y;
@@ -130,10 +154,12 @@ vec2 geometryMap(vec2 uv) {
   float py = (u.y - 0.5) * 2.0 * gHalf.y * gPixelRatio.y;
   float rx = px * gCosSin.x - py * gCosSin.y;
   float ry = px * gCosSin.y + py * gCosSin.x;
-  return vec2(gCentre.x + rx, gCentre.y + ry * gPixelRatio.x);
+  vec3 projected=gPerspective*vec3(gCentre.x + rx, gCentre.y + ry * gPixelRatio.x,1.);
+  return projected.xy/projected.z;
 }
 
 bool insideCrop(vec2 suv) {
+  vec3 corrected=inverse(gPerspective)*vec3(suv,1.);suv=corrected.xy/corrected.z;
   float dx = suv.x - cCentre.x;
   float dy = (suv.y - cCentre.y) * gPixelRatio.y;
   float lx =  dx * cCosSin.x + dy * cCosSin.y;
@@ -155,6 +181,8 @@ float curve(float x, int row) {
   return texture(uCurves, vec2(u, (float(row) + 0.5) / 5.0)).r;
 }
 
+${gradeColour}
+
 vec3 layer2(vec3 c, vec2 suv) {
   if (!lEnabled) return c;
   c *= lWb;
@@ -164,15 +192,14 @@ vec3 layer2(vec3 c, vec2 suv) {
   float l = tonePosition(luma(c), lMidGrey);
   if (lShadows != 0.0) { float w = (1.0 - l); w = w * w; c += lShadows * 0.25 * w * (1.0 - c); }
   if (lHighlights != 0.0) { float w = l * l; c += lHighlights * 0.25 * w * (lHighlights > 0.0 ? (1.0 - c) : c); }
-  c = (c - lBlack) / max(1.0 - lBlack - lWhite, 0.05);
+  c += lBlack*.4*pow(1.0-clamp(c,0.0,1.0),vec3(2.0));
+  c += lWhite*.4*pow(clamp(c,0.0,1.0),vec3(2.0));
   l = luma(c);
   c = l + (c - l) * lSaturation;
-  float ls = clamp(tonePosition(l, lMidGrey), 0.0, 1.0);
-  float wS = (1.0 - ls) * (1.0 - ls);
-  float wH = ls * ls;
-  float wM = max(1.0 - wS - wH, 0.0);
-  c += lCbMaster + lCbShadows * wS + lCbMidtones * wM + lCbHighlights * wH;
-  c *= 1.0 + lCbLum.x + lCbLum.y * wS + lCbLum.z * wM + lCbLum.w * wH;
+  bool moved = false;
+  if (lVibrance != 0.0) { c = gradeVibrance(c, lVibrance); moved = true; }
+  if (lHslActive) { c = gradeHsl(c, lHslHue, lHslSat, lHslLum); moved = true; }
+  if (lMixerActive) { c = vec3(dot(lMixR, c), dot(lMixG, c), dot(lMixB, c)); moved = true; }
   if (lCurves) {
     c = clamp(c, 0.0, 1.0);
     float ly = luma(c);
@@ -188,6 +215,11 @@ vec3 layer2(vec3 c, vec2 suv) {
     float fall = smoothstep(lVignetteMid * 1.2, 1.5, d);
     c *= 1.0 + lVignetteAmount * fall * 0.9;
   }
+  float key=clamp(luma(c)+lCbShape.y,0.0,1.0);
+  vec3 d=(vec3(0.0,0.5,1.0)-key)/lCbShape.x;
+  vec3 weights=exp(-0.5*d*d);weights/=dot(weights,vec3(1.0));
+  c+=lCbMaster+lCbShadows*weights.x+lCbMidtones*weights.y+lCbHighlights*weights.z;
+  c+=lCbLum.x+dot(lCbLum.yzw,weights);
   return clamp(c, 0.0, 1.0);
 }
 
@@ -220,18 +252,23 @@ void main() {
     outColor = vec4(vec3(uSurround), 1.0);
     return;
   }
+  vec3 sourcePoint = uStageToSource * vec3(suv, 1.);
+  vec2 sourceUv = sourcePoint.xy / sourcePoint.z;
   bool before = uCompare == 2 || (uCompare == 1 && ouv.x < uSplit);
   vec3 c;
   if (before && uHasOriginal) {
-    c = displayConvert(uOriginalWide ? sample16(uOriginal16, suv) : texture(uOriginal, suv).rgb, uOriginalSpace);
+    c = displayConvert(uOriginalWide ? sample16(uOriginal16, sourceUv) : texture(uOriginal, sourceUv).rgb, uOriginalSpace);
   } else if (uHasImage) {
-    vec2 imageUv = (uImageMap * vec3(suv, 1.0)).xy;
+    vec3 imagePoint=uImageMap*vec3(sourceUv,1.);vec2 imageUv=imagePoint.xy/imagePoint.z;
     if (any(lessThan(imageUv, vec2(0.0))) || any(greaterThan(imageUv, vec2(1.0)))) {
       outColor = vec4(vec3(uSurround), 1.0);
       return;
     }
     c = uImageWide ? sample16(uImage16, imageUv) : texture(uImage, imageUv).rgb;
-    if (!uImageProcessed) c = layer2(c, suv);
+    vec2 duv=(imageUv-uDetailRegion.xy)/max(uDetailRegion.zw,vec2(1e-8));
+    if(uHasDetail && all(greaterThanEqual(duv,vec2(0.0))) && all(lessThanEqual(duv,vec2(1.0))))
+      c=uDetailWide?sample16(uDetail16,duv):texture(uDetail,duv).rgb;
+    if (!uImageProcessed) c = layer2(c, sourceUv);
     c = displayConvert(c, uImageSpace);
   } else {
     c = vec3(uSurround);
@@ -246,8 +283,10 @@ export interface DrawState {
   /** Device px: where the output's top-left is and how big it is on screen. */
   offset: { x: number; y: number };
   outSize: { width: number; height: number };
-  /** The geometry used to map output → source (identity-crop while cropping). */
+  /** Output UV to the stage being displayed, including the edit view's margins. */
   display: Geometry;
+  /** In print framing, the negative that maps this stage back to the original photograph. */
+  printSource?: { geometry: Geometry; size: {width: number; height: number} };
   /** The crop being edited (dims outside), or null. */
   editingCrop: Geometry | null;
   /** The source's size in pixels (the native frame's; the texture may be smaller). */
@@ -266,6 +305,9 @@ export class GLRenderer {
   private original: WebGLTexture;
   private image16: WebGLTexture;
   private original16: WebGLTexture;
+  private detail: WebGLTexture;
+  private detail16: WebGLTexture;
+  private detailInfo: DisplayDetail | null = null;
   private imageWide = false;
   private originalWide = false;
   private floatCanvas: boolean;
@@ -305,6 +347,8 @@ export class GLRenderer {
     this.original16 = this.texture(gl.NEAREST);
     this.clearTexture(this.image, false); this.clearTexture(this.original, false);
     this.clearTexture(this.image16, true); this.clearTexture(this.original16, true);
+    this.detail=this.texture(gl.LINEAR);this.detail16=this.texture(gl.NEAREST);
+    this.clearTexture(this.detail,false);this.clearTexture(this.detail16,true);
     this.curves = this.texture(gl.LINEAR);
   }
 
@@ -369,6 +413,10 @@ export class GLRenderer {
     this.hasImage = this.upload(this.image, this.image16, img);
     this.imageWide = img?.format === 'rgba16';
     this.imageInfo = img;
+  }
+  setDetail(detail: DisplayDetail | null) {
+    this.detailInfo=detail;
+    this.upload(this.detail,this.detail16,detail?.image??null);
   }
   setOriginal(img: RgbaImage | null) {
     this.hasOriginal = this.upload(this.original, this.original16, img);
@@ -437,6 +485,8 @@ export class GLRenderer {
     gl.uniform1i(this.u(prefix + 'Turns'), u.quarterTurns);
     gl.uniform1i(this.u(prefix + 'Flips'), u.flips);
     gl.uniform1i(this.u(prefix + 'Active'), u.active ? 1 : 0);
+    const m=u.perspective;gl.uniformMatrix3fv(this.u('gPerspective'),false,[m[0]!,m[3]!,m[6]!,m[1]!,m[4]!,m[7]!,m[2]!,m[5]!,m[8]!]);
+    const full=u.fullMap;gl.uniformMatrix3fv(this.u('gFullMap'),false,[full[0]!,full[3]!,full[6]!,full[1]!,full[4]!,full[7]!,full[2]!,full[5]!,full[8]!]);gl.uniform1i(this.u('gProjective'),u.projective?1:0);
   }
 
   private bind(s: DrawState, offscreen: boolean) {
@@ -454,12 +504,19 @@ export class GLRenderer {
     gl.uniform1i(this.u('uCurves'), 2);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.image16); gl.uniform1i(this.u('uImage16'), 3);
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.original16); gl.uniform1i(this.u('uOriginal16'), 4);
+    gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,this.detail);gl.uniform1i(this.u('uDetail'),5);
+    gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,this.detail16);gl.uniform1i(this.u('uDetail16'),6);
+    gl.uniform1i(this.u('uHasDetail'),this.detailInfo&&!offscreen?1:0);
+    gl.uniform1i(this.u('uDetailWide'),this.detailInfo?.image.format==='rgba16'?1:0);
+    gl.uniform4fv(this.u('uDetailRegion'),this.detailInfo?.region??[0,0,1,1]);
     gl.uniform1i(this.u('uImageWide'), this.imageWide ? 1 : 0);
     gl.uniform1i(this.u('uOriginalWide'), this.originalWide ? 1 : 0);
     gl.uniform1i(this.u('uHasImage'), this.hasImage ? 1 : 0);
     gl.uniform1i(this.u('uHasOriginal'), this.hasOriginal ? 1 : 0);
     gl.uniform1i(this.u('uImageProcessed'), this.imageInfo?.processedGeometry ? 1 : 0);
-    gl.uniformMatrix3fv(this.u('uImageMap'), false, processedImageMap(this.imageInfo?.processedGeometry, s.sourceSize));
+    const negative = s.printSource;
+    gl.uniformMatrix3fv(this.u('uStageToSource'), false, shaderMatrix(negative ? sourceMatrix(negative.geometry, negative.size) : MATRIX_IDENTITY));
+    gl.uniformMatrix3fv(this.u('uImageMap'), false, processedImageMap(this.imageInfo?.processedGeometry, negative?.size ?? s.sourceSize));
     gl.uniform1i(this.u('uImageSpace'), previewSpace(this.imageInfo?.colorSpace) === 'display-p3' ? 1 : 0);
     gl.uniform1i(this.u('uOriginalSpace'), this.originalSpace === 'display-p3' ? 1 : 0);
     gl.uniform1i(this.u('uOutputSpace'), this.displaySpace === 'display-p3' ? 1 : 0);
@@ -483,6 +540,15 @@ export class GLRenderer {
     gl.uniform1f(this.u('lContrast'), l.contrast);
     gl.uniform1f(this.u('lBrightness'), l.brightness);
     gl.uniform1f(this.u('lSaturation'), l.saturation);
+    gl.uniform1f(this.u('lVibrance'), l.vibrance);
+    gl.uniform1i(this.u('lHslActive'), l.hslActive ? 1 : 0);
+    gl.uniform1fv(this.u('lHslHue[0]'), l.hslHue);
+    gl.uniform1fv(this.u('lHslSat[0]'), l.hslSat);
+    gl.uniform1fv(this.u('lHslLum[0]'), l.hslLum);
+    gl.uniform1i(this.u('lMixerActive'), l.mixerActive ? 1 : 0);
+    gl.uniform3fv(this.u('lMixR'), l.mixer.slice(0, 3));
+    gl.uniform3fv(this.u('lMixG'), l.mixer.slice(3, 6));
+    gl.uniform3fv(this.u('lMixB'), l.mixer.slice(6, 9));
     gl.uniform1f(this.u('lHighlights'), l.highlights);
     gl.uniform1f(this.u('lShadows'), l.shadows);
     gl.uniform1f(this.u('lBlack'), l.blackPoint);
@@ -491,6 +557,7 @@ export class GLRenderer {
     gl.uniform3f(this.u('lCbShadows'), ...l.cbShadows);
     gl.uniform3f(this.u('lCbMidtones'), ...l.cbMidtones);
     gl.uniform3f(this.u('lCbHighlights'), ...l.cbHighlights);
+    gl.uniform2f(this.u('lCbShape'),l.cbSpread,l.cbBalance);
     gl.uniform4f(this.u('lCbLum'), ...l.cbLum);
     gl.uniform1f(this.u('lVignetteAmount'), l.vignetteAmount);
     gl.uniform1f(this.u('lVignetteMid'), l.vignetteMidpoint);

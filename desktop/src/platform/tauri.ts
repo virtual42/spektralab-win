@@ -14,7 +14,7 @@ export function tauriPlatform(): Platform {
     listImages: (dir) => invoke<FileEntry[]>('list_images', { dir }),
     expandPaths: (paths) => invoke<FileEntry[]>('expand_paths', { paths }),
     sidecarLoad: (image) => invoke<unknown | null>('sidecar_load', { image }),
-    sidecarSave: (image, sidecar) => invoke<string>('sidecar_save', { image, sidecar }),
+    sidecarSave: (image, sidecar, history) => invoke<string>('sidecar_save', { image, sidecar, history }),
     sidecarPath: (image) => invoke<string>('sidecar_path', { image }),
     workspaceBegin: () => invoke<number>('workspace_begin'),
     workspaceEnd: (token) => invoke<void>('workspace_end', { token }),
@@ -24,6 +24,8 @@ export function tauriPlatform(): Platform {
     pairSave: (path, value) => invoke<void>('pair_save', { path, value }),
     pairList: (folder) => invoke<FileEntry[]>('pair_list', { folder }),
     pairDelete: (path) => invoke<void>('pair_delete', { path }),
+    watermarkImport: (bytes) => invoke<string>('watermark_import', { bytes }),
+    libraryCall: (request) => invoke<unknown>('library_call', { request }),
     storeRead: (area, name) => invoke<unknown | null>('store_read', { area, name }),
     storeWrite: (area, name, value) => invoke<void>('store_write', { area, name, value }),
     takeLaunchPaths: () => invoke<string[]>('take_launch_paths'),
@@ -34,14 +36,14 @@ export function tauriPlatform(): Platform {
       const r = await open({ directory: true, multiple: false, title });
       return typeof r === 'string' ? r : null;
     },
-    async pickFiles(title) {
+    async pickFiles(title, extensions) {
       const r = await open({
         multiple: true,
         title,
         filters: [
           {
-            name: 'Photographs',
-            extensions: PHOTO_PICKER_EXTENSIONS,
+            name: extensions?'Profiles':'Photographs',
+            extensions: extensions??PHOTO_PICKER_EXTENSIONS,
           },
           { name: 'All files', extensions: ['*'] },
         ],

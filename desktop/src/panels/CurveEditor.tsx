@@ -2,9 +2,9 @@
 // to move it, double-click (or drag off the plot) to remove it. The output
 // histogram sits behind the curve.
 
-import { useRef, useState } from 'react';
-import { type CurveChannel, evaluateCurve, insertPoint, movePoint, removePoint } from '@shared/adjustments';
-import { beginGesture, setAdjustments, shownAdjustments, useSession } from '../state/session';
+import { useMemo, useRef, useState } from 'react';
+import { type Curve,type CurveChannel, evaluateCurve, insertPoint, movePoint, removePoint, parametricCurve, PARAMETRIC_DEFAULT } from '@shared/adjustments';
+import { beginGesture, setParams, setAdjustments, shownAdjustments, useSession } from '../state/session';
 import { useOutput } from '../canvas/output';
 import { computeHistogram } from '../canvas/histogram';
 import { t } from '../i18n';
@@ -18,9 +18,12 @@ const STROKE: Record<CurveChannel, string> = {
   blue: 'var(--hist-b)',
 };
 
-export function CurveEditor({ channel }: { channel: CurveChannel }) {
-  const curve = useSession((s) => shownAdjustments(s).curves[channel]);
+export function CurveEditor({ channel, mode = 'point', source = 'post',local }: { local?:{curve:Curve;change:(fn:(c:Curve)=>Curve)=>void};channel: CurveChannel; mode?: 'point' | 'parametric'; source?: 'post' | 'scene' }) {
+  const curves = useSession((s) => source === 'scene' ? s.sidecar.params.sceneCurve : shownAdjustments(s).curves);
+  const sceneHistogram = useSession(s => s.latitude.reply?.scene.curve_histogram);
+  const curve = local?local.curve:mode === 'point' ? curves[channel] : parametricCurve(curves.parametric?.[channel] ?? PARAMETRIC_DEFAULT);
   const out = useOutput();
+  const postHistogram=useMemo(()=>source==='post'&&out?computeHistogram(out.data):null,[out,source]);
   const ref = useRef<SVGSVGElement>(null);
   const drag = useRef<number | null>(null);
   const [readout, setReadout] = useState<string>('');
@@ -29,7 +32,7 @@ export function CurveEditor({ channel }: { channel: CurveChannel }) {
     const r = ref.current!.getBoundingClientRect();
     return { x: (e.clientX - r.left) / r.width, y: 1 - (e.clientY - r.top) / r.height };
   };
-  const set = (fn: (c: typeof curve) => typeof curve) => setAdjustments((a) => ({ ...a, curves: { ...a.curves, [channel]: fn(a.curves[channel]) } }));
+  const set = (fn: (c: typeof curve) => typeof curve) => local?local.change(fn):source === 'scene' ? setParams(p => ({ ...p, sceneCurve: { ...p.sceneCurve, [channel]: fn(p.sceneCurve[channel]) } })) : setAdjustments((a) => ({ ...a, curves: { ...a.curves, [channel]: fn(a.curves[channel]) } }));
 
   const near = (p: { x: number; y: number }) => {
     let best = -1;
@@ -45,8 +48,13 @@ export function CurveEditor({ channel }: { channel: CurveChannel }) {
   };
 
   let hist = '';
-  if (out) {
-    const h = computeHistogram(out.data);
+  if (source === 'scene' && sceneHistogram) {
+    const bins = sceneHistogram[channel === 'rgb' ? 'luma' : channel];
+    const peak = Math.max(1e-12, ...bins);
+    hist = `M0 ${S}` + bins.map((v, i) => ` L${(i + .5) / bins.length * S} ${S - Math.sqrt(v / peak) * S * .9}`).join('') + ` L${S} ${S} Z`;
+  }
+  if (postHistogram) {
+    const h = postHistogram;
     const bins = channel === 'red' ? h.r : channel === 'green' ? h.g : channel === 'blue' ? h.b : h.y;
     const peak = Math.max(1, ...Array.from(bins).sort((a, b) => a - b).slice(-3, -2));
     hist = `M0 ${S}` + Array.from(bins, (v, i) => ` L${(i / 255) * S} ${S - (Math.min(v, peak) / peak) * S * 0.9}`).join('') + ` L${S} ${S} Z`;
@@ -63,8 +71,9 @@ export function CurveEditor({ channel }: { channel: CurveChannel }) {
         className="plot"
         viewBox={`0 0 ${S} ${S}`}
         style={{ aspectRatio: '1', cursor: 'crosshair', touchAction: 'none' }}
-        data-testid="curve-editor"
+        data-testid={local?"local-curve-editor":"curve-editor"}
         onPointerDown={(e) => {
+          if (mode !== 'point') return;
           (e.target as Element).setPointerCapture(e.pointerId);
           const p = at(e);
           beginGesture();
@@ -78,7 +87,8 @@ export function CurveEditor({ channel }: { channel: CurveChannel }) {
         }}
         onPointerMove={(e) => {
           const p = at(e);
-          setReadout(`${t('curveInput')}: ${Math.round(Math.min(Math.max(p.x, 0), 1) * 255)}  ${t('curveOutput')}: ${Math.round(evaluateCurve(curve, Math.min(Math.max(p.x, 0), 1)) * 255)}`);
+          const input=Math.max(0,Math.min(1,p.x)),value=(n:number)=>source==='scene'?((n-.5)*16).toFixed(2)+' EV':String(Math.round(n*255));
+          setReadout(t('curveInput')+' '+value(input)+'  '+t('curveOutput')+' '+value(evaluateCurve(curve,input)));
           const i = drag.current;
           if (i == null) return;
           set((c) => movePoint(c, i, p.x, p.y));
@@ -91,6 +101,7 @@ export function CurveEditor({ channel }: { channel: CurveChannel }) {
           if (i != null && (p.y < -0.1 || p.y > 1.1)) set((c) => removePoint(c, i));
         }}
         onDoubleClick={(e) => {
+          if (mode !== 'point') return;
           const i = near(at(e as unknown as React.PointerEvent));
           if (i >= 0) set((c) => removePoint(c, i));
         }}
@@ -104,7 +115,7 @@ export function CurveEditor({ channel }: { channel: CurveChannel }) {
         {hist && <path d={hist} fill={STROKE[channel]} fillOpacity={0.15} />}
         <line x1={0} y1={S} x2={S} y2={0} stroke="var(--plot-mid-grey)" strokeWidth={0.5} />
         <path d={line} fill="none" stroke={STROKE[channel]} strokeWidth={1.4} />
-        {curve.points.map(([x, y], i) => (
+        {mode === 'point' && curve.points.map(([x, y], i) => (
           <circle key={i} cx={x * S} cy={S - y * S} r={3.5} fill="var(--card)" stroke={STROKE[channel]} strokeWidth={1.2} />
         ))}
       </svg>

@@ -1,11 +1,11 @@
 #include "preview_host.hpp"
 #include "io/image_writer.hpp"
 #include "json.hpp"
+#include "core/profile.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <fstream>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -29,51 +29,6 @@ void require(bool condition, const std::string& message) {
 std::string utf8(const fs::path& path) {
     const auto s = path.u8string();
     return {reinterpret_cast<const char*>(s.data()), s.size()};
-}
-
-Json read_json(const fs::path& path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    require(bool(file), "Cannot read bundled stock profile: " + utf8(path));
-    const auto length = file.tellg();
-    require(length > 0 && length <= 16 * 1024 * 1024, "Invalid bundled stock profile size");
-    std::string text(std::size_t(length), '\0');
-    file.seekg(0);
-    require(bool(file.read(text.data(), std::streamsize(length))), "Cannot read complete stock profile");
-    Json value;
-    std::string error;
-    const bool ok = Json::parse(text, value, error);
-    require(ok, "Bundled stock profile: " + error);
-    return value;
-}
-
-Catalog read_catalog(const fs::path& resources) {
-    Catalog catalog;
-    std::set<std::string> ids;
-    for (const auto& entry : fs::directory_iterator(resources / "profiles")) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-        const Json profile = read_json(entry.path());
-        const auto& info = profile.at("info");
-        Stock stock{info.at("stock").as_string(), info.at("name").as_string()};
-        const auto& stage = info.at("stage").as_string();
-        const auto& type = info.at("type").as_string();
-        require(!stock.id.empty() && stock.id == utf8(entry.path().stem()) &&
-                    std::all_of(stock.id.begin(), stock.id.end(), [](unsigned char c) {
-                        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                               (c >= '0' && c <= '9') || c == '_';
-                    }), "Invalid stock identifier in bundled profile");
-        require(!stock.label.empty() && ids.insert(stock.id).second,
-                "Missing or duplicate bundled stock metadata");
-        require(type == "negative" || type == "positive", "Unknown bundled stock type: " + type);
-        stock.is_positive = type == "positive";
-        if (stage == "filming") catalog.films.push_back(std::move(stock));
-        else if (stage == "printing") catalog.papers.push_back(std::move(stock));
-        else throw std::runtime_error("Unknown bundled stock stage: " + stage);
-    }
-    const auto by_label = [](const Stock& a, const Stock& b) { return a.label < b.label; };
-    std::sort(catalog.films.begin(), catalog.films.end(), by_label);
-    std::sort(catalog.papers.begin(), catalog.papers.end(), by_label);
-    require(!catalog.films.empty() && !catalog.papers.empty(), "Bundled film/paper catalog is empty");
-    return catalog;
 }
 
 bool validate_settings(const RenderSettings& settings, const Catalog& catalog) {
@@ -171,6 +126,36 @@ SessionPtr open_session(spk_engine* engine, const io::DecodedRaw& decoded,
     return session;
 }
 }  // namespace
+
+Catalog read_catalog(const fs::path& resources) {
+    Catalog catalog;
+    std::set<std::string> ids;
+    for (const auto& entry : fs::directory_iterator(resources / "profiles")) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+        const auto id = utf8(entry.path().stem());
+        require(fs::file_size(entry.path()) <= 16 * 1024 * 1024, "Invalid bundled stock profile size");
+        Profile profile;
+        std::string error;
+        if (!load_profile(utf8(resources), id, profile, error))
+            throw std::runtime_error("Bundled stock profile " + id + ": " + error);
+        Stock stock{profile.info.stock, profile.info.name};
+        const auto& type = profile.info.type;
+        const auto& stage = profile.info.stage;
+        require(stock.id == id, "Invalid stock identifier in bundled profile: " + id);
+        require(!stock.label.empty() && ids.insert(stock.id).second,
+                "Missing or duplicate bundled stock metadata");
+        require(type == "negative" || type == "positive", "Unknown bundled stock type: " + type);
+        stock.is_positive = type == "positive";
+        if (stage == "filming") catalog.films.push_back(std::move(stock));
+        else if (stage == "printing") catalog.papers.push_back(std::move(stock));
+        else throw std::runtime_error("Unknown bundled stock stage: " + stage);
+    }
+    const auto by_label = [](const Stock& a, const Stock& b) { return a.label < b.label; };
+    std::sort(catalog.films.begin(), catalog.films.end(), by_label);
+    std::sort(catalog.papers.begin(), catalog.papers.end(), by_label);
+    require(!catalog.films.empty() && !catalog.papers.empty(), "Bundled film/paper catalog is empty");
+    return catalog;
+}
 
 Frame::~Frame() { spk_result_free(&result_); }
 

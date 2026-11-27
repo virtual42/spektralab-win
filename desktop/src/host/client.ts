@@ -1,3 +1,5 @@
+import { renderGroups } from '../shared/adjustmentGroups';
+import type { PixelGuide, SmartRecipe } from '../shared/maskRaster';
 // client.ts — the host's methods (HOST-PROTOCOL.md §3) as typed calls.
 //
 // Everything above this file speaks in these types; nothing above it knows
@@ -12,6 +14,7 @@ import type {
   PairInfo,
   ParamsSchema,
   ProbeResult,
+  PreviewWorkload,
   RenderProofResult,
   Tier,
   WireParams,
@@ -22,11 +25,14 @@ import { HostCallError, inTauri, type Transport } from './transport';
 import type { Adjustments } from '@shared/adjustments';
 import type { Geometry } from '@shared/geometry';
 import type { HalfFramePair } from '@shared/pair';
+import type { MaskFrame } from '../shared/maskCoordinates';
 
 export { HostCallError };
 
 /** Display-encoded top-first pixels. RGBA16 is little-endian UNORM16. */
 export interface RgbaImage {
+  detailSize?: [number, number];
+  maskFrame?: MaskFrame;
   width: number;
   height: number;
   data: Uint8Array;
@@ -75,7 +81,7 @@ export class Host {
   }
 
   private async call<T>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number) {
-    const r = await this.transport.request(method, params, { timeoutMs });
+    const r = await this.transport.request(method, renderGroups(params), { timeoutMs });
     return { result: r.result as T, payload: r.payload };
   }
 
@@ -97,6 +103,9 @@ export class Host {
   async memoryReport(): Promise<Record<string, unknown>> {
     return (await this.call<Record<string, unknown>>('memory_report', {}, 30_000)).result;
   }
+  async setPreviewWorkload(mode: PreviewWorkload): Promise<void> {
+    await this.call('set_preview_workload', { mode });
+  }
 
   async hello(): Promise<HelloResult> {
     return (await this.call<HelloResult>('hello')).result;
@@ -114,6 +123,9 @@ export class Host {
   }
   async open(path: string, params: WireParams, decode?: object | null): Promise<OpenResult> {
     return (await this.call<OpenResult>('open', decode ? { path, params, decode } : { path, params }, 300_000)).result;
+  }
+  async openStockPreview(path: string, source: string, params: WireParams): Promise<OpenResult> {
+    return (await this.call<OpenResult>('open', { path, params, preview_of: source }, 180_000)).result;
   }
   async openPair(path: string, params: WireParams, pair: HalfFramePair): Promise<OpenResult> {
     return (await this.call<OpenResult>('open_pair', { path, params, pair: structuredClone(pair) }, 600_000)).result;
@@ -133,11 +145,24 @@ export class Host {
       throw new HostCallError('render_source', 'internal', 'invalid or outdated decoded source response');
     return displayImage(i, r.payload);
   }
-  async pickNeutral(session: string, x: number, y: number, side?: 'left' | 'right'): Promise<{ temperature_k: number; tint: number }> {
-    return (await this.call<{ temperature_k: number; tint: number }>('pick_neutral', { session, x, y, ...(side ? { side } : {}) }, 30_000)).result;
+  async pickNeutral(session: string, x: number, y: number, side?: 'left' | 'right') {
+    return (await this.call<{ temperature_k: number; tint: number; limited?: boolean }>('pick_neutral', { session, x, y, ...(side ? { side } : {}) }, 30_000)).result;
   }
-  async close(session: string): Promise<void> {
-    await this.call('close', { session });
+  async colourGuide(session:string,options:object):Promise<PixelGuide>{
+    const r=await this.call<{image:ImageInfo}>('render_view',{...options,session,tier:'preview',display:'srgb',working_sample:true,format:'rgba8',long_edge:384,generation:0},180000);
+    const {width,height}=r.result.image;if(r.payload.length!==width*height*4)throw Error('Invalid sample image');return {width,height,data:r.payload};
+  }
+  async smartMask(session:string,recipe:SmartRecipe,progress=crypto.randomUUID()){
+    return (await this.call<{width:number;height:number;bytes:string;origin:string}>('segment_source',{session,recipe,progress_id:progress},600000)).result;
+  }
+  async segmentSource(session:string,progressId:string):Promise<{model:string;instances:{classId:number;score:number;bounds:[number,number,number,number];raster:{width:number;height:number;values:number[]}}[]}>{
+    return (await this.call<{model:string;instances:{classId:number;score:number;bounds:[number,number,number,number];raster:{width:number;height:number;values:number[]}}[]}>('segment_source',{session,progress_id:progressId},180000)).result;
+  }
+  async pickPrintNeutral(session: string, x: number, y: number, no_film: boolean): Promise<{ temperature: number; tint: number }> {
+    return (await this.call<{ temperature: number; tint: number }>('pick_print_neutral', { session, x, y, no_film }, 60_000)).result;
+  }
+  async close(session: string, keepSource = false): Promise<void> {
+    await this.call('close', keepSource ? { session, keep_source: true } : { session });
   }
   async setParams(session: string, delta: WireParams): Promise<WireParams> {
     return (await this.call<{ params: WireParams }>('set_params', { session, delta })).result.params;
@@ -158,7 +183,7 @@ export class Host {
     return (await this.call<Record<string, unknown>>('scene_latitude', { session, request, ...snapshot })).result;
   }
 
-  async renderView(session: string, tier: Tier, opts: {
+  async renderView(session: string, tier: Tier, opts: { progress_id?:string; detail_grid?: number[]; gamut_check?:'none'|'srgb'|'adobe-rgb';
     adjustments: Adjustments; geometry: Geometry; display: 'srgb' | 'display-p3'; generation: number; long_edge?: number;
     source_geometry?: Geometry;
     no_film?: boolean;
@@ -169,15 +194,15 @@ export class Host {
       throw new HostCallError('render_view', 'unsupported', 'This engine does not support no_film viewing.');
     const format = state.phase === 'ready' && state.hello.view_formats?.includes('rgba16') ? 'rgba16' : 'rgba8';
     const t0 = performance.now();
-    const r = await this.call<{ image: ImageInfo; tier: Tier; print_cached: boolean; generation: number; pair_info?: PairInfo }>(
+    const r = await this.call<{ image: ImageInfo; tier: Tier; print_cached: boolean; generation: number; detail_size?: [number,number]; mask_frame?: MaskFrame; pair_info?: PairInfo }>(
       'render_view', { session, tier, ...snapshot, format }, tier === 'full' ? 900_000 : 180_000,
     );
     if (r.result.generation !== snapshot.generation) throw new HostCallError('render_view', 'internal', 'view generation mismatch');
       const image = r.result.image;
       return { ...displayImage(image, r.payload), processedGeometry: snapshot.geometry,
-        pairInfo: r.result.pair_info,
+        pairInfo: r.result.pair_info, maskFrame: r.result.mask_frame,
         nativeSize: image.source_width && image.source_height ? { width: image.source_width, height: image.source_height } : undefined,
-      tier: r.result.tier, reprinted: r.result.print_cached, ms: performance.now() - t0 };
+      detailSize: r.result.detail_size, tier: r.result.tier, reprinted: r.result.print_cached, ms: performance.now() - t0 };
   }
   async renderProof(params: Record<string, unknown> & { generation: number }): Promise<ProofReply> {
     const snapshot = structuredClone(params);
@@ -187,6 +212,9 @@ export class Host {
         i.row_bytes !== i.width * 4 || r.payload.byteLength !== i.width * i.height * 4)
       throw new HostCallError('render_proof', 'internal', 'invalid or outdated proof response');
     return { ...displayImage(i, r.payload), proof: r.result };
+  }
+  async composeSheet(params: Record<string, unknown>): Promise<{ path: string; width: number; height: number; bytes: number }> {
+    return (await this.call<{ path: string; width: number; height: number; bytes: number }>('compose_sheet', structuredClone(params), 1_800_000)).result;
   }
   /** True when the request carrying `progressId` was running (else it is refused when it reaches the worker). */
   async cancel(session: string, progressId: string): Promise<boolean> {

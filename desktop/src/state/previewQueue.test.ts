@@ -10,6 +10,38 @@ function deferred() {
 }
 
 describe('background preview scheduling', () => {
+  it('paces visible work, suspends on blur and keeps a manual pause through a policy change', async () => {
+    vi.useFakeTimers();
+    const paths: string[] = [];
+    const queue = new PreviewQueue(async job => { paths.push(job.path); });
+    try {
+      queue.setWorkload(180, true, false);
+      queue.setVisiblePaths(['d']);
+      queue.replace(jobs('a','b','c','d'), 'b');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(paths).toEqual(['b']);
+      queue.setWorkload(180, true, true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(paths).toEqual(['b']);
+      queue.setWorkload(180, true, false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(paths).toEqual(['b','d']);
+      expect(queue.getSnapshot().waitingForVisible).toBe(true);
+      queue.setVisiblePaths(['c']);
+      await vi.advanceTimersByTimeAsync(179);
+      expect(paths).toEqual(['b','d']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(paths).toEqual(['b','d','c']);
+      queue.setPaused(true);
+      queue.setWorkload(0, false, false);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(paths).toHaveLength(3);
+      queue.setPaused(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(paths).toEqual(['b','d','c','a']);
+    } finally { queue.dispose(); vi.useRealTimers(); }
+  });
+
   it('prioritises the current photo and its neighbours before the import order', async () => {
     const paths: string[] = [];
     const queue = new PreviewQueue(async (job) => { paths.push(job.path); });

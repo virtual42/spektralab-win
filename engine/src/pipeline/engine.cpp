@@ -1,3 +1,4 @@
+#include "hdr_curves.hpp"
 // engine.cpp -- the C ABI, and the session behind it.
 //
 // A port of `service/engine.RenderEngine` and `service/session.RenderSession`,
@@ -49,6 +50,7 @@
 
 #include "spektrafilm/spk_engine.h"
 #include "file_path.hpp"
+#include "windows_scratch.hpp"
 
 #include "blob.hpp"
 #include "colour.hpp"
@@ -98,8 +100,9 @@ constexpr uint32_t kMeterLongEdge = 1600;
 // `parity_exposure.py` (c5) walks the whole schema to catch a missing one.
 constexpr const char* kMeterKeyFields[] = {
     "input_color_space", "input_cctf_decoding",
+    "film_format_mm", "overscan_active", "overscan_format",
     "geometry_crop_x", "geometry_crop_y", "geometry_crop_w", "geometry_crop_h",
-    "geometry_rotation_deg", "geometry_quarter_turns", "geometry_flip_h", "geometry_flip_v",
+    "geometry_vertical", "geometry_horizontal", "geometry_rotation_deg", "geometry_quarter_turns", "geometry_flip_h", "geometry_flip_v",
 };
 
 // The hard cap on a frame's size, as a **pixel count** rather than a
@@ -218,6 +221,7 @@ struct spk_session {
 #endif
 
     Params params;
+    masks::GeometryCache scene_mask_cache, print_mask_cache;
     std::unique_ptr<Pipeline> pipeline;
 
     // SpektraLab deliberately does not expose the reference GUI's
@@ -270,9 +274,10 @@ struct spk_session {
     // medium is a render of a neutral ramp (§8.1), so it is worth keeping;
     // the scene is one read-back of the meter's frame.
     struct SceneLatitude {
-        std::string medium_key, scene_key;
+        std::string medium_key, scene_key, curve_key;
         slm::Medium medium;
         slm::SceneStats scene;
+        Json curve_histogram;
     } scene_latitude;
 
     // RFC-024: the last field `spk_contrast_mask_field` returned. The caller's
@@ -526,54 +531,124 @@ struct spk_engine {
 
 namespace {
 
-// The tier downscale: `utils/preview.resize_for_preview` on device, i.e.
-// skimage's anti-aliased `resize(order=1)` with its exact parameters -- a
-// separable Gaussian prefilter with sigma = max(0, (factor - 1) / 2) per axis,
-// truncate 4.0, ndimage 'mirror' edges, then bilinear at (i + 0.5) * factor -
-// 0.5. It is a port and not a different downscale: its output feeds the film
-// simulation.
+// The tier downscale is a separable Gaussian prefilter followed by bilinear
+// sampling at pixel centres. Both paths use the same filter and sampler.
 bool downscale(gpu::Gpu* gpu, const Image& src, uint32_t max_size, Image& out, std::string& error) {
     const uint32_t longest = std::max(src.h, src.w);
     if (max_size == 0 || longest <= max_size) { out = src; return true; }
     const double scale = double(max_size) / double(longest);
     const uint32_t oh = std::max(1u, uint32_t(double(src.h) * scale));
     const uint32_t ow = std::max(1u, uint32_t(double(src.w) * scale));
-    const double factors[2] = {double(src.h) / double(oh), double(src.w) / double(ow)};
-
-    Image cur = src;
-    for (int axis = 0; axis < 2; ++axis) {
-        const double sigma = std::max(0.0, (factors[axis] - 1.0) / 2.0);
-        Vec weights;
-        const size_t radius = gaussian_kernel_1d(sigma, 4.0, weights);
-        if (radius == 0) continue;
-        std::vector<float> table(3 * weights.size());
-        for (int c = 0; c < 3; ++c)
-            for (size_t i = 0; i < weights.size(); ++i)
-                table[size_t(c) * weights.size() + i] = float(weights[i]);
-        gpu::BufferRef w = gpu->upload(table.data(), table.size() * sizeof(float), error);
-        const float ones[3] = {1.0f, 1.0f, 1.0f};
-        gpu::BufferRef wt = gpu->upload(ones, sizeof ones, error);
-        Image next;
-        next.h = cur.h; next.w = cur.w; next.c = 3;
-        next.buf = gpu->alloc(cur.bytes(), error);
-        if (!w || !wt || !next.buf) return false;
-        // accumulate = 1 with acc = the input and weight 1 makes the pass
-        // `acc + 1 * conv`, which is not what is wanted -- so the prefilter
-        // uses accumulate = 0 and runs one axis at a time.
-        const uint32_t meta[6] = {cur.h, cur.w, uint32_t(radius), uint32_t(axis), 0u, 1u};
-        if (!gpu->dispatch("spk_sep_fir_acc",
-                           {gpu::Arg::buf(cur.buf), gpu::Arg::buf(w), gpu::Arg::buf(cur.buf),
-                            gpu::Arg::buf(wt), gpu::Arg::inline_bytes(meta, 6), gpu::Arg::buf(next.buf)},
-                           cur.pixels(), error)) return false;
-        cur = next;
+    const double factors[] = {double(src.h) / oh, double(src.w) / ow};
+    uint32_t radius[2]{};
+    gpu::BufferRef weights[2];
+    for (uint32_t axis = 0; axis < 2; ++axis) {
+        Vec kernel;
+        radius[axis] = uint32_t(gaussian_kernel_1d(std::max(0., (factors[axis]-1.)/2.), 4., kernel));
+        if (!radius[axis]) continue;
+        std::vector<float> table(3 * kernel.size());
+        for (size_t i = 0; i < table.size(); ++i) table[i] = float(kernel[i % kernel.size()]);
+        weights[axis] = gpu->upload(table.data(),table.size()*sizeof(float),error);
+        if (!weights[axis]) return false;
     }
+    const float ones[] = {1.f,1.f,1.f};
+    auto unit = gpu->upload(ones,sizeof(ones),error);
+    if (!unit) return false;
+    using gpu::Arg;
+    auto filter = [&](Image& cur, bool band) {
+        for (uint32_t axis = 0; axis < 2; ++axis) {
+            if (!radius[axis]) continue;
+            Image next; next.h = cur.h; next.w = cur.w; next.c = 3;
+            next.buf = band ? gpu->alloc_scanline_tile(cur.bytes(),error) : gpu->alloc(cur.bytes(),error);
+            const uint32_t meta[] = {cur.h,cur.w,radius[axis],axis,0,1};
+            if (!next.buf || !gpu->dispatch("spk_sep_fir_acc", {Arg::buf(cur.buf),Arg::buf(weights[axis]),Arg::buf(cur.buf),
+                Arg::buf(unit),Arg::inline_bytes(meta,6),Arg::buf(next.buf)},cur.pixels(),error)) return false;
+            cur = std::move(next);
+        }
+        return true;
+    };
     out.h = oh; out.w = ow; out.c = 3;
-    out.buf = gpu->alloc(out.bytes(), error);
+#ifdef _WIN32
+    if (src.bytes() >= (64ull << 20) && oh <= src.h / 2) {
+        out.buf = gpu->alloc(out.bytes(), error);
+        if (!out.buf) return false;
+        const size_t stride = size_t(src.w)*3*sizeof(float);
+        const uint32_t halo = radius[0];
+        const uint32_t budget_rows = uint32_t((16u << 20)/stride);
+        const uint32_t inner = budget_rows > 2*halo+3 ? budget_rows-2*halo-3 : 1;
+        const uint32_t rows = std::max(1u,uint32_t(uint64_t(inner)*oh/src.h));
+        auto first_sample = [&](uint32_t y) {
+            return uint32_t(((2ull*y+1)*src.h-oh)/(2ull*oh));
+        };
+        for (uint32_t y = 0; y < oh; y += rows) {
+            const uint32_t count = std::min(rows,oh-y);
+            const uint32_t centre = first_sample(y);
+            const uint32_t first = centre > halo ? centre-halo : 0;
+            const uint32_t end = std::min(src.h,first_sample(y+count-1)+halo+2);
+            Image band; band.h=end-first; band.w=src.w; band.c=3;
+            band.buf = gpu->alloc_scanline_tile(band.bytes(),error);
+            if (!band.buf || !gpu->copy(band.buf.get(),0,src.buf.get(),stride*first,band.bytes(),error) ||
+                !filter(band,true)) return false;
+            // A zero first field selects band addressing. Bilinear coordinates
+            // are computed in the original frame, including at its four edges.
+            const uint32_t meta[] = {0,src.w,oh,ow,src.h,y,count,first};
+            if (!gpu->dispatch("spk_zoom_bilinear_mirror", {Arg::buf(band.buf),Arg::inline_bytes(meta,8),Arg::buf(out.buf)},
+                               size_t(count)*ow,error)) return false;
+        }
+        return gpu->flush(error);
+    }
+#endif
+    Image cur = src;
+    if (!filter(cur,false)) return false;
+    out.buf = gpu->alloc(out.bytes(),error);
     if (!out.buf) return false;
-    const uint32_t meta[4] = {cur.h, cur.w, oh, ow};
-    return gpu->dispatch("spk_zoom_bilinear_mirror",
-                         {gpu::Arg::buf(cur.buf), gpu::Arg::inline_bytes(meta, 4), gpu::Arg::buf(out.buf)},
-                         out.pixels(), error);
+    const uint32_t meta[] = {cur.h,cur.w,oh,ow};
+    return gpu->dispatch("spk_zoom_bilinear_mirror", {Arg::buf(cur.buf),Arg::inline_bytes(meta,4),Arg::buf(out.buf)},out.pixels(),error);
+}
+
+// Interactive guides only. First sample a bounded 2x proxy, then anti-alias it to
+// the requested size. The physical print / export path keeps its full prefilter.
+bool guide_downscale(gpu::Gpu* gpu, const Image& src, uint32_t edge, Image& out, std::string& error) {
+    const uint32_t longest = std::max(src.w, src.h);
+    if (longest <= 2 * edge) return downscale(gpu, src, edge, out, error);
+    Image proxy;
+    const auto scaled = [&](uint32_t axis) {
+        return std::max(1u, uint32_t(std::lround(double(axis) * edge / longest)));
+    };
+    proxy.w = std::min(src.w, scaled(src.w) * 2);
+    proxy.h = std::min(src.h, scaled(src.h) * 2);
+    proxy.c = 3;
+    proxy.buf = gpu->alloc(proxy.bytes(), error);
+    if (!proxy.buf) return false;
+    using gpu::Arg;
+#ifdef _WIN32
+    // A large source can exceed a device's maximum bindable buffer range.
+    // Copy only the rows needed by this output strip, including interpolation neighbours.
+    if (src.bytes() > (64ull << 20)) {
+        const size_t stride = size_t(src.w) * 3 * sizeof(float);
+        const uint32_t rows = std::max(1u, uint32_t((16ull << 20) / stride * proxy.h / src.h));
+        const auto first_sample = [&](uint32_t y) {
+            return uint32_t(((2ull * y + 1) * src.h - proxy.h) / (2ull * proxy.h));
+        };
+        for (uint32_t y = 0; y < proxy.h; y += rows) {
+            const uint32_t count = std::min(rows, proxy.h - y);
+            const uint32_t first = first_sample(y);
+            const uint32_t end = std::min(src.h, first_sample(y + count - 1) + 2);
+            const size_t bytes = (end - first) * stride;
+            auto band = gpu->alloc_scanline_tile(bytes, error);
+            const uint32_t meta[] = {0, src.w, proxy.h, proxy.w, src.h, y, count, first};
+            if (!band || !gpu->copy(band.get(), 0, src.buf.get(), first * stride, bytes, error) ||
+                !gpu->dispatch("spk_zoom_bilinear_mirror", {Arg::buf(band), Arg::inline_bytes(meta, 8), Arg::buf(proxy.buf)},
+                               size_t(count) * proxy.w, error)) return false;
+        }
+    } else
+#endif
+    {
+        const uint32_t meta[] = {src.h, src.w, proxy.h, proxy.w};
+        if (!gpu->dispatch("spk_zoom_bilinear_mirror", {Arg::buf(src.buf), Arg::inline_bytes(meta, 4), Arg::buf(proxy.buf)},
+                           proxy.pixels(), error)) return false;
+    }
+    return downscale(gpu, proxy, edge, out, error);
 }
 
 }  // namespace
@@ -624,6 +699,27 @@ spk_engine* spk_engine_create(const char* resources_dir, void* device) {
         if (!Json::parse(filters_text, engine->neutral_filters, parse_error)) {
             g_error = "neutral_print_filters.json: " + parse_error;
             return nullptr;
+        }
+    }
+
+    const std::string colour_text = read_text_file(engine->resources_dir + "/neutral_print_filters_colour.json");
+    if (!colour_text.empty()) {
+        Json colour_filters;
+        std::string parse_error;
+        if (!Json::parse(colour_text, colour_filters, parse_error)) {
+            g_error = "neutral_print_filters_colour.json: " + parse_error;
+            return nullptr;
+        }
+        if (!engine->neutral_filters.is_object()) engine->neutral_filters = Json::object();
+        for (const auto& [paper, by_illuminant] : colour_filters.fields()) {
+            Json paper_rows = engine->neutral_filters.has(paper) ? engine->neutral_filters.at(paper) : Json::object();
+            for (const auto& [illuminant, rows] : by_illuminant.fields()) {
+                Json ill_rows = paper_rows.has(illuminant) ? paper_rows.at(illuminant) : Json::object();
+                for (const auto& [film, row] : rows.fields())
+                    if (!ill_rows.has(film)) ill_rows.set(film, row);
+                paper_rows.set(illuminant, std::move(ill_rows));
+            }
+            engine->neutral_filters.set(paper, std::move(paper_rows));
         }
     }
 
@@ -790,6 +886,7 @@ struct FrameIn {
     const float* host = nullptr;
     void* device = nullptr;
     uint32_t width = 0, height = 0, channels = 0;
+    const Image* retained = nullptr;
 };
 
 // Everything the two entry points share. They differ only in how the frame
@@ -930,7 +1027,9 @@ spk_session* open_frame(spk_engine* engine, const FrameIn& frame, const char* pa
     // A device frame always goes through `spk_take_rgb`, even at three
     // channels: the kernel is the copy, and the caller's buffer is only
     // borrowed for this call, so the session must not keep it as its source.
-    {
+    if (frame.retained) {
+        session->source = *frame.retained;
+    } else {
         engine->gpu->begin_frame();
         Image uploaded;
         uploaded.h = frame.height;
@@ -976,7 +1075,7 @@ spk_session* open_frame(spk_engine* engine, const FrameIn& frame, const char* pa
     }
 
     session->pipeline = std::make_unique<Pipeline>(engine->gpu, &engine->colour, &engine->blob,
-                                                  &engine->setup_cache);
+                                                  &engine->setup_cache,&session->scene_mask_cache);
     if (!session->pipeline->build(session->params, error)) { g_error = error; return nullptr; }
 
     Json meta = Json::object();
@@ -1359,6 +1458,7 @@ spk_status render_tier(spk_session* session, const char* tier_name, bool use_rep
         // negative and was identical to `spk_reprint` in everything but the
         // flag it reported -- which happened to look right, because a
         // shoot-layer `set_params` drops the negative before this is reached.
+        gpu->recycle_promoted(session->tiers[tier->name].negative.buf.get());
         session->tiers[tier->name].negative = Image{};
         session->tiers[tier->name].has_negative = false;
     }
@@ -1416,32 +1516,13 @@ std::FILE* residency_file(std::string& error) {
 #if defined(_WIN32)
     // CRT tmpfile() can choose the drive root on Windows. Use the user's
     // Unicode temp directory and an exclusive, kernel-delete-on-close file.
-    std::vector<wchar_t> temp(32768);
-    const DWORD n = GetTempPathW(DWORD(temp.size()), temp.data());
-    if (!n || n >= temp.size()) {
-        error = "residency: cannot locate temporary directory"; return nullptr;
-    }
-    static std::atomic<uint64_t> serial{0};
-    for (unsigned attempt = 0; attempt < 32; ++attempt) {
-        const auto name = std::wstring(temp.data(), n) + L"spektralab-residency-" +
-            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) +
-            L"-" + std::to_wstring(++serial) + L".tmp";
-        HANDLE handle = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
-            FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
-            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) {
-            const auto code = GetLastError();
-            if (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS) continue;
-            error = "residency: cannot create temporary file (Windows " + std::to_string(code) + ")";
-            return nullptr;
-        }
-        const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDWR | _O_BINARY);
-        if (fd < 0) { CloseHandle(handle); error = "residency: cannot open temporary stream"; return nullptr; }
-        auto* file = _fdopen(fd, "w+b");
-        if (!file) { _close(fd); error = "residency: cannot wrap temporary stream"; }
-        return file;
-    }
-    error = "residency: cannot create a unique temporary file"; return nullptr;
+    HANDLE handle = windows_scratch_file(L"spektralab-residency-", error);
+    if (handle == INVALID_HANDLE_VALUE) return nullptr;
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDWR | _O_BINARY);
+    if (fd < 0) { CloseHandle(handle); error = "residency: cannot open temporary stream"; return nullptr; }
+    auto* file = _fdopen(fd, "w+b");
+    if (!file) { _close(fd); error = "residency: cannot wrap temporary stream"; }
+    return file;
 #else
     auto* file = std::tmpfile();
     if (!file) error = "residency: cannot create temporary file: " + std::string(std::strerror(errno));
@@ -1512,6 +1593,7 @@ bool spk::view::suspend(spk_session* session, std::string& error) {
         // The complete disk snapshot is recoverable before any original
         // handle is dropped. Shapes, cache flags and pipeline state survive.
         session->source.buf.reset();
+        session->scene_mask_cache={};session->print_mask_cache={};
         for (auto& [name, tier] : session->tiers) {
             tier.image.buf.reset(); tier.negative.buf.reset(); tier.view_print.buf.reset();
         }
@@ -1582,8 +1664,42 @@ bool spk::view::resume(spk_session* session, std::string& error) {
     }
 }
 
+Image spk::view::retain_source(spk_session* session) {
+    std::lock_guard<std::mutex> guard(session->lock);
+    const auto& source = session->source;
+    constexpr size_t max_bytes = 640u << 20;
+    if (!source.valid() || source.bytes() > max_bytes || session->engine->gpu->pressure_band_bytes(source.bytes()))
+        return {};
+    return source;
+}
+
+spk_session* spk::view::open_source(spk_engine* engine, const Image& source, const char* params, char** reply) {
+    FrameIn frame;
+    frame.width = source.w;
+    frame.height = source.h;
+    frame.channels = source.c;
+    frame.retained = &source;
+    return open_frame(engine, frame, params, reply);
+}
+
+bool spk::view::stock_preview_source(spk_session* session, std::vector<float>& rgb, uint32_t& width,
+                                     uint32_t& height, std::string& error) {
+    if (!resume(session, error)) return false;
+    std::lock_guard<std::mutex> guard(session->lock);
+    auto* gpu = session->engine->gpu;
+    gpu->begin_frame();
+    struct EndFrame { gpu::Gpu* gpu; ~EndFrame() { gpu->end_frame(); } } end{gpu};
+    Image proxy;
+    if (!guide_downscale(gpu, session->source, 800, proxy, error) || !gpu->flush(error)) return false;
+    rgb.resize(proxy.pixels() * 3);
+    if (!gpu->read(proxy.buf.get(), 0, rgb.data(), proxy.bytes(), error)) return false;
+    width = proxy.w;
+    height = proxy.h;
+    return true;
+}
+
 bool spk::view::render_source(spk_session* session, uint32_t long_edge, const std::string& display,
-                              Result& result, std::string& error) {
+                              Result& result, std::string& error, bool recognition_guide) {
     if (!session || (display != "sRGB" && display != "Display P3") || long_edge > 65536) {
         error = "source: invalid session, size or display space"; return false;
     }
@@ -1597,7 +1713,9 @@ bool spk::view::render_source(spk_session* session, uint32_t long_edge, const st
     struct EndFrame { gpu::Gpu* gpu; ~EndFrame() { gpu->end_frame(); } } end{gpu};
     const auto start = std::chrono::steady_clock::now();
     Image source;
-    if (!downscale(gpu, session->source, long_edge, source, error) || !gpu->flush(error)) return false;
+    const bool sampled = recognition_guide ? guide_downscale(gpu, session->source, long_edge, source, error)
+                                           : downscale(gpu, session->source, long_edge, source, error);
+    if (!sampled || !gpu->flush(error)) return false;
     Mat3 matrix;
     if (!session->engine->colour.matrix_RGB_to_RGB("ProPhoto RGB", display, "CAT02", matrix, error)) return false;
     double row[9]; matrix.to_row_major(row); float column[9];
@@ -1765,7 +1883,9 @@ static bool pair_layers(spk_session* session, const Tier& tier, const Image& sou
         auto* gpu=session->engine->gpu;
         Json identity=Json::object();identity.set("source_color_space",Json(std::string("ProPhoto RGB")));
         identity.set("target_color_space",Json(std::string("ProPhoto RGB")));
-        view::Request q; q.rgba16=true; q.target_space="ProPhoto RGB";
+        view::Request q; q.rgba16=true; q.target_space="ProPhoto RGB"; q.watermark_images=request.watermark_images;
+        q.mask_frame=masks::frame_for(GeometryParams{},session->source.w,session->source.h);
+        if(session->params.film_render.overscan.active){Json layout;if(!Json::parse(session->pipeline->overscan_geometry_json(),layout,error))return false;masks::set_gate(q.mask_frame,layout);}
         auto grade=[&](const Image& input,const Json& adjustments,Image& output) {
             q.adjustments=adjustments; view::Result timing;
             const bool ok=view::process(gpu,input,q,identity,nullptr,0,timing,error,di_lut,di_lut?65:0,&output);
@@ -1833,8 +1953,10 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
     session->progress.progress_id = "p" + std::to_string(next_id());
     session->progress.detailed = std::getenv("SPEKTRAFILM_NODE_TIMINGS") != nullptr;
     session->progress.memory_pressure_critical = gpu->take_critical_pressure();
-    if (session->progress.memory_pressure_critical)
+    if (session->progress.memory_pressure_critical) {
+        session->scene_mask_cache={};session->print_mask_cache={};
         for (auto& kv : session->tiers) kv.second.view_print = Image{};
+    }
     auto started = std::chrono::steady_clock::now();
     // tier_image may replace the tier state if preview_long_edge changed.
     Image source;
@@ -1853,6 +1975,20 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
         packed_print.w = source.w; packed_print.h = source.h; packed_print.c = 3;
         packed_print.buf = gpu->alloc(source.bytes(), error);
         if (!packed_print.buf) return false;
+        if(!session->params.camera.local_scene_masks.empty()) {
+            Json layers;Image local;auto frame=masks::frame_for(GeometryParams{},session->source.w,session->source.h);
+            if(!Json::parse(session->params.camera.local_scene_masks,layers,error)||!masks::apply_scene(gpu,source,layers,frame,local,error,&session->scene_mask_cache))return false;source=std::move(local);
+        }
+        if(!session->params.camera.scene_curve.empty()) {
+            std::vector<float> table;size_t n=0;Mat3 matrix;
+            if(!parse_scene_curve(session->params.camera.scene_curve,table,n,error)||!session->engine->colour.matrix_RGB_to_XYZ("ProPhoto RGB",nullptr,"CAT02",matrix,error))return false;
+            const float constants[]={float(n),float(kSceneCurveStops),.184f,float(matrix.m[1][0]),float(matrix.m[1][1]),float(matrix.m[1][2]),0.f};
+            auto params=gpu->upload(constants,sizeof(constants),error),curves=gpu->upload(table.data(),table.size()*4,error);
+            Image curved;curved.w=source.w;curved.h=source.h;curved.c=3;curved.buf=gpu->alloc(source.bytes(),error);
+            const uint32_t count[]={uint32_t(source.pixels())};
+            if(!params||!curves||!curved.buf||!gpu->dispatch("spk_scene_curve",{gpu::Arg::buf(source.buf),gpu::Arg::buf(params),gpu::Arg::buf(curves),gpu::Arg::inline_bytes(count,1),gpu::Arg::buf(curved.buf)},source.pixels(),error)||!gpu->flush(error))return false;
+            source=std::move(curved);
+        }
         const float identity[] = {1,0,0,0,1,0,0,0,1};
         const uint32_t meta[] = {uint32_t(source.pixels()), 1}; // ProPhoto OETF
         if (!gpu->dispatch("spk_cctf_encode_matrix", {gpu::Arg::buf(source.buf), gpu::Arg::inline_bytes(identity, 9),
@@ -1976,7 +2112,15 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
         if (!display_transform(request.target_space, request.proof_display, display)) return false;
         transform.set("proof", std::move(display));
     }
+    if(!request.gamut_check.empty()){
+        if(request.export_intent){error="gamut warnings cannot be exported";return false;}
+        Json check;if(!display_transform("ProPhoto RGB",request.gamut_check,check))return false;
+        transform.set("gamut_check",std::move(check));
+    }
     Request final_request = request;
+    final_request.mask_cache=&session->print_mask_cache;
+    final_request.mask_frame=masks::frame_for(no_film?GeometryParams{}:session->params.io.geometry,session->source.w,session->source.h);
+    if(!no_film){Json layout;if(Json::parse(session->pipeline->overscan_geometry_json(),layout,error))masks::set_gate(final_request.mask_frame,layout);}
     if (pair_layered) final_request.adjustments.set("enabled", Json(false));
     const gpu::BufferRef final_lut = pair_layered ? gpu::BufferRef{} : di_lut;
     {
@@ -1988,6 +2132,7 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
         trace.output_payload_bytes = result.pixels.size();
         if (!trace.success) return false;
     }
+    result.mask_frame = final_request.mask_frame;
     result.print_ms += pair_print_ms; result.post_ms += pair_post_ms;
     result.source_width = full_w; result.source_height = full_h;
     session->progress.done = true;
@@ -2441,7 +2586,6 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
 
     std::lock_guard<std::mutex> guard(session->lock);
     spk_engine* engine = session->engine;
-    const bool shoot = delta_touches_shoot(delta);
 #ifndef __APPLE__
     // Reject before applying the delta, so a failed request cannot leave the
     // session's params ahead of its still-valid, previously built pipeline.
@@ -2450,6 +2594,26 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
         return SPK_ERR_USER;
     }
 #endif
+    Json changed = changed_params(session->params, delta);
+    if (changed.fields().empty()) {
+        // Older clients expect a layer name even for an idempotent request.
+        if (out_json) {
+            Json out = Json::object();
+            out.set("invalidated", Json(std::string(delta_touches_shoot(delta) ? "shoot" : "print")));
+            out.set("params", read_params(session->params));
+            *out_json = dup_json(out);
+        }
+        return SPK_OK;
+    }
+    delta = std::move(changed);
+    // Positive direct scans also place the film exposure against the measured
+    // black/white endpoints. Changing those settings invalidates the negative.
+    const bool slide_scan = session->params.film.info.is_positive() &&
+        (session->params.io.scan_film || (delta.has("scan_film") && delta.at("scan_film").as_bool()));
+    const bool endpoints_changed = delta.has("scanner_white_correction") || delta.has("scanner_black_correction");
+    const bool endpoints_enabled = session->params.scanner.white_correction || session->params.scanner.black_correction;
+    const bool shoot = delta_touches_shoot(delta) ||
+        (slide_scan && (endpoints_changed || (endpoints_enabled && delta.has("scan_film"))));
     const bool stock_change = delta.has("film_stock") || delta.has("print_stock");
     const bool rebuild = stock_change || delta_needs_rebuild(delta);
     // The live tier is the one piece of cached state a print-layer field can
@@ -2459,54 +2623,37 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
     // compare against.
     const uint32_t live_edge_before = tier_long_edge(session->params, kTiers[0]);
 
-    if (stock_change) {
-        // A stock change rebuilds the parameter tree, because it needs a
-        // profile load and a fresh digest. `settings` is carried across
-        // deliberately: every field in it is a decision the *caller* made at
-        // open, none is derived from a profile, and rebuilding it from
-        // defaults is what silently replaced the GPU core with numba for the
-        // rest of a session on the Python side.
-        const SettingsParams settings = session->params.settings;
-        Json current = read_params(session->params);
-        for (const auto& kv : delta.fields()) current.set(kv.first, kv.second);
+    if (rebuild) {
         Params fresh;
         std::string error;
-        if (!init_params(engine->resources_dir,
-                         current.at("film_stock").as_string(),
-                         current.at("print_stock").as_string(),
-                         engine->neutral_filters, fresh, error)) {
-            g_error = error;
-            return SPK_ERR_USER;
+        if (stock_change) {
+            Json current = read_params(session->params);
+            for (const auto& kv : delta.fields()) current.set(kv.first, kv.second);
+            if (!init_params(engine->resources_dir, current.at("film_stock").as_string(),
+                             current.at("print_stock").as_string(), engine->neutral_filters, fresh, error)) {
+                g_error = error;
+                return SPK_ERR_USER;
+            }
+            // Keep caller-selected settings and material edits across the new profile digest.
+            fresh.settings = session->params.settings;
+            apply_delta(fresh, current); // apply_delta skips stock fields
+            apply_product_defaults(fresh, session->product_defaults);
+            if (!digest(fresh, engine->neutral_filters, error)) { g_error = error; return SPK_ERR_USER; }
+        } else {
+            fresh = session->params;
+            apply_delta(fresh, delta);
+            if (delta.has("antihalation_removed")) apply_halation_preset(fresh);
         }
-        fresh.settings = settings;
-        Json carry = Json::object();
-        for (const auto& kv : current.fields())
-            if (kv.first != "film_stock" && kv.first != "print_stock") carry.set(kv.first, kv.second);
-        apply_delta(fresh, carry);
-        // After `carry`, for the reason given at the call site in `open_frame`:
-        // `init_params` has just reset the tree to the new stock's defaults,
-        // and the product's defaults are not in `carry` because they have no
-        // schema row to be read back through.
-        apply_product_defaults(fresh, session->product_defaults);
-        if (!digest(fresh, engine->neutral_filters, error)) { g_error = error; return SPK_ERR_USER; }
-        session->params = fresh;
-    } else {
-        apply_delta(session->params, delta);
-        // The one field whose meaning is a preset rather than a number: no
-        // digest runs on this path, so the preset is re-read here.
-        if (delta.has("antihalation_removed")) apply_halation_preset(session->params);
-    }
-
-    if (rebuild) {
-        std::string error;
         auto pipeline = std::make_unique<Pipeline>(engine->gpu, &engine->colour, &engine->blob,
-                                                   &engine->setup_cache);
-        if (!pipeline->build(session->params, error)) { g_error = error; return SPK_ERR_USER; }
+                                                   &engine->setup_cache,&session->scene_mask_cache);
+        if (!pipeline->build(fresh, error)) { g_error = error; return SPK_ERR_USER; }
+        session->params = std::move(fresh);
         session->pipeline = std::move(pipeline);
     } else {
         // The live path: written straight onto the pipeline's own copy, which
         // re-derives the enlarger's cheap constants on the next print run.
         session->pipeline->apply_live_delta(delta);
+        apply_delta(session->params, delta);
     }
 
     // `preview_long_edge` is print-layer, but it is not free: the live tier's
@@ -2521,8 +2668,7 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
     if (shoot || (stock_change && delta.has("film_stock"))) {
         for (auto& kv : session->tiers) {
             if (kv.second.has_negative) {
-                // Dropping the handle is the whole of it: the buffer goes back
-                // to the pool for the film side to reuse on the re-render.
+                session->engine->gpu->recycle_promoted(kv.second.negative.buf.get());
                 kv.second.negative = Image{};
                 kv.second.has_negative = false;
             }
@@ -2572,6 +2718,8 @@ Params medium_probe_params(const Params& session) {
     p.camera.auto_exposure = false;
     p.camera.exposure_baseline_ev = 0.0;
     p.camera.scene_latitude.active = false;
+    p.camera.scene_curve.clear();
+    p.camera.local_scene_masks.clear();
     p.film_render.grain.active = false;
     p.film_render.grain.sublayers_active = false;
     p.film_render.halation.active = false;
@@ -2777,7 +2925,17 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
         std::snprintf(region_text, sizeof region_text, "|%.6f,%.6f,%.6f,%.6f", region[0], region[1], region[2], region[3]);
         const std::string scene_key = meter_key(session->params) + base.norm + "|" + ev_text +
                                       (has_region ? region_text : "");
-        if (cache.scene_key != scene_key) {
+        if (request.at("include_curve_histogram").as_bool()) {
+            const std::string key = read_params(session->params).dump() + "|" + ev_text + (has_region ? region_text : "");
+            if (cache.curve_key != key) {
+                Image metered;
+                Pipeline sampler(gpu, &session->engine->colour, &session->engine->blob, &session->engine->setup_cache);
+                ok = meter_frame(session, metered, error) && sampler.build(session->params, error) &&
+                     sampler.scene_curve_histogram(metered, ev, cache.curve_histogram, error, has_region ? region : nullptr);
+                cache.curve_key = ok ? key : std::string();
+            }
+        }
+        if (ok && cache.scene_key != scene_key) {
             Image metered;
             std::vector<double> E;
             ok = meter_frame(session, metered, error);
@@ -2847,6 +3005,7 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
         hist.set("placed_fractions", std::move(placed));
     }
     sc.set("histogram", std::move(hist));
+    if (request.at("include_curve_histogram").as_bool()) sc.set("curve_histogram", cache.curve_histogram);
 
     Json sg = Json::object();
     sg.set("highlight_pull_back", Json(suggestion.highlight_pull_back));
@@ -3092,5 +3251,26 @@ void spk_session_release(spk_session* session) {
 size_t spk::view::trim_idle_memory(spk_engine* engine) {
     if (!engine || !engine->gpu) return 0;
     return engine->gpu->trim_pool(0);
+}
+#endif
+
+#ifndef __APPLE__
+bool spk::view::hdr_curve(spk_session* session,double headroom,Json& out,std::string& error){
+    if(!session||!std::isfinite(headroom)||headroom<kHdrMinHeadroom||headroom>kHdrMaxHeadroom){error="HDR peak must be in 1.0001..16";return false;}
+    std::lock_guard<std::mutex> guard(session->lock);const Params& p=session->params;
+    if(p.io.digital_intermediate&&!p.io.scan_film&&!p.film.info.is_positive()){error="A Digital Intermediate has no display HDR rendition";return false;}
+    if(p.print_render.edr_enabled&&!p.io.scan_film){error="Turn off the legacy EDR stretch before enabling HDR";return false;}
+    const auto probe=medium_probe_params(p);
+    const auto key=read_params(probe).dump()+(session->product_defaults?"|product":"|reference")+"|"+spk_build_info();
+    auto& cache=session->scene_latitude;
+    if(cache.medium_key!=key||!cache.medium.valid){auto* gpu=session->engine->gpu;gpu->begin_frame();const bool ok=probe_medium(session,cache.medium,error);gpu->end_frame();cache.medium_key=ok?key:"";if(!ok)return false;}
+    HdrFamilyA model;if(!hdr_family_a(cache.medium.ev,cache.medium.y,headroom,nullptr,model,error))return false;
+    const auto tables=hdr_derive_tables(model.curve);
+    auto array=[](const auto& values){Json a=Json::array();for(auto v:values)a.push(Json(double(v)));return a;};
+    out=Json::object();out.set("version",Json(std::string(kHdrCurveVersion)));out.set("headroom",Json(headroom));
+    out.set("lo",Json(tables.lo));out.set("hi",Json(tables.hi));out.set("top",Json(tables.top));
+    out.set("ks",array(tables.ks));out.set("rho",array(tables.slope));out.set("log2_gain",array(model.curve.log2_gain));
+    out.set("kappa",Json(kHdrKappa));out.set("rho_max",Json(kHdrRhoMax));out.set("detail_clamp",Json(kHdrDetailClamp));
+    out.set("knee_ev",Json(model.knee_ev));out.set("y_white",Json(model.y_white));return true;
 }
 #endif

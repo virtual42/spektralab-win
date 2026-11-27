@@ -1,0 +1,39 @@
+#version 450
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Source { float v[]; } source;
+layout(binding=1,std430) readonly buffer Uniforms { float v[]; } uniforms;
+layout(binding=2,std430) readonly buffer Table { float v[]; } table;
+layout(binding=3,std430) readonly buffer Meta { uint v[]; } meta;
+layout(binding=4,std430) writeonly buffer Result { float v[]; } result;
+float scene_curve_gain(float v, uint row, uint n, float S, float n_ref, float c) {
+    if (!(v > 0.0f) || isnan(v) || isinf(v)) return 1.0f;
+    float E = log2(v / n_ref) + c;
+    float u = clamp((E + S) / (2.0f * S), 0.0f, 1.0f);
+    float x = u * float(n - 1u);
+    uint i = min(uint(x), n - 2u);
+    float f = x - float(i);
+    uint base = row * n;
+    float y = mix(table.v[base + i], table.v[base + i + 1u], f);
+    // At the clamp, u is the end's: the gain there is held beyond it.
+    float d = 2.0f * S * (y - u);
+    return clamp(exp2(d), exp2(-30.0f), exp2(30.0f));
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;
+    if (i >= meta.v[0]) return;
+    uint n = uint(uniforms.v[0]);
+    float S = uniforms.v[1], n_ref = uniforms.v[2], ec = uniforms.v[6];
+    vec3 c = vec3(source.v[3u * i], source.v[3u * i + 1u], source.v[3u * i + 2u]);
+    float y = uniforms.v[3] * max(c.r, 0.0f) + uniforms.v[4] * max(c.g, 0.0f) + uniforms.v[5] * max(c.b, 0.0f);
+    c *= scene_curve_gain(y, 1u, n, S, n_ref, ec);
+    c = vec3(c.r * scene_curve_gain(c.r, 0u, n, S, n_ref, ec),
+               c.g * scene_curve_gain(c.g, 0u, n, S, n_ref, ec),
+               c.b * scene_curve_gain(c.b, 0u, n, S, n_ref, ec));
+    c = vec3(c.r * scene_curve_gain(c.r, 2u, n, S, n_ref, ec),
+               c.g * scene_curve_gain(c.g, 3u, n, S, n_ref, ec),
+               c.b * scene_curve_gain(c.b, 4u, n, S, n_ref, ec));
+    result.v[3u * i] = c.r;
+    result.v[3u * i + 1u] = c.g;
+    result.v[3u * i + 2u] = c.b;
+}

@@ -42,8 +42,23 @@ export const Export = ({ size, ...p }: P) => (
 );
 export const Cursor = ({ size, ...p }: P) => (
   <svg {...base(size, p)}>
-    <path d="M4 2l8.5 6.5-4 .6 2.3 4.4-1.6.8-2.3-4.5L4 12.5z" fill="currentColor" stroke="none" />
+    <path d="M4 2l8.5 6.5-4 .6 2.3 4.4-1.6.8-2.3-4.5L4 12.5z" />
   </svg>
+);
+export const Eye = ({ size, ...p }: P) => (
+  <svg {...base(size, p)} aria-hidden="true"><path d="M1 8s2.6-4.6 7-4.6S15 8 15 8s-2.6 4.6-7 4.6S1 8 1 8Z"/><circle cx="8" cy="8" r="2"/></svg>
+);
+export const MenuChevron = ({ size = 10, ...p }: P) => (
+  <svg {...base(size, p)} aria-hidden="true"><path d="m3 6 5 5 5-5" strokeWidth="1.8"/></svg>
+);
+export const OpenFolder = ({ size, ...p }: P) => (
+  <svg {...base(size,p)} aria-hidden="true"><path d="M1.5 11.8V4a1 1 0 0 1 1-1H6l1.6 1.8h4.8a1 1 0 0 1 1 1V7"/><path d="m1.7 12.6 1.9-5.3H15l-1.9 5.3Z"/></svg>
+);
+export const Layers = ({ size, ...p }: P) => (
+  <svg {...base(size,p)} aria-hidden="true"><path d="m8 2 6.4 3.5L8 9 1.6 5.5Z"/><path d="M1.6 9 8 12.6 14.4 9"/></svg>
+);
+export const PairFrames = ({ size, ...p }: P) => (
+  <svg {...base(size,p)} aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1.4"/><path d="M8 3v10"/></svg>
 );
 export const Hand = ({ size, ...p }: P) => (
   <svg {...base(size, p)}>
@@ -54,6 +69,24 @@ export const Crop = ({ size, ...p }: P) => (
   <svg {...base(size, p)}>
     <path d="M4 1.5V12h10.5M1.5 4H12v10.5" />
   </svg>
+);
+export const Materials = ({ size, ...p }: P) => (
+  <svg {...base(size,p)}><rect x="2" y="2" width="10" height="9" rx="1.2"/>
+    <path d="M5 13.5h8a1 1 0 0 0 1-1V5.5M4.5 2v9M9.5 2v9M2 5h2m-2 3h2m6-3h2m-2 3h2"/></svg>
+);
+export const Presets = ({ size, ...p }: P) => (
+  <svg {...base(size,p)}><path d="M3.5 2.5h9v11l-4.5-3-4.5 3z"/><path d="M6 5.5h4"/></svg>
+);
+export const History = ({ size, ...p }: P) => (
+  <svg {...base(size,p)}><path d="M2 6a6 6 0 1 1 .8 6M1.5 2.8v3.8h3.8M8 4.5v3.8l2.4 1.6"/></svg>
+);
+export const Adjust = ({ size, ...p }: P) => (
+  <svg {...base(size,p)}><path d="M2 4h3m3 0h6M2 8h7m3 0h2M2 12h2m3 0h7"/>
+    <circle cx="6.5" cy="4" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="5.5" cy="12" r="1.5"/></svg>
+);
+export const Masks = ({ size, ...p }: P) => (
+  <svg {...base(size,p)}><circle cx="8" cy="8" r="6" strokeDasharray="2.1 1.8"/>
+    <path d="M8 4a4 4 0 0 1 0 8z" fill="currentColor" stroke="none"/></svg>
 );
 export const ZoomOut = ({ size, ...p }: P) => (
   <svg {...base(size, p)}>
@@ -121,4 +154,8 @@ export const FlipV = ({ size, ...p }: P) => (
   <svg {...base(size ?? 13, p)}>
     <path d="M1 8h14M3 6L13 1.5V6zM3 10l10 4.5V10z" />
   </svg>
+);
+
+export const Info = ({ size, ...p }: P) => (
+  <svg {...base(size ?? 16, p)}><circle cx="8" cy="8" r="6.3"/><path d="M8 7v5M8 4.2v1"/></svg>
 );

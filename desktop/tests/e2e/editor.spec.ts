@@ -15,9 +15,11 @@ const state = (page: Page, expr: string) =>
 
 test('the window: two rails, the bar, the canvas, the filmstrip', async ({ page }) => {
   await openRoll(page);
-  await expect(page.getByTestId('left-rail')).toContainText('Film and Print');
-  await expect(page.getByTestId('right-rail')).toContainText('Parameters');
+  await expect(page.getByTestId('left-rail').getByRole('tablist',{name:'Film and Print'})).toBeVisible();
+  await expect(page.getByTestId('right-rail').getByRole('tablist',{name:'Parameters'})).toBeVisible();
   await expect(page.locator('.thumb')).toHaveCount(8);
+  await expect(page.getByTestId('histogram-toggle')).toHaveAttribute('aria-expanded','false');
+  await page.getByTestId('histogram-toggle').click();
   await expect(page.getByTestId('histogram')).toBeVisible();
   await expect(page.getByTestId('navigator').locator('canvas')).toBeVisible();
 });
@@ -156,6 +158,7 @@ test('Escape cancels a unit draft without adding history; Enter and blur commit'
 
 test('a quarter turn swaps the output size readout', async ({ page }) => {
   await openRoll(page);
+  await page.getByRole('tab',{name:'Crop',exact:true}).click();
   const before = await page.getByTestId('crop-size').textContent();
   await page.getByTestId('rotate-right').click();
   const after = await page.getByTestId('crop-size').textContent();
@@ -166,9 +169,9 @@ test('a quarter turn swaps the output size readout', async ({ page }) => {
 test('the language switch renames the rails', async ({ page }) => {
   await openRoll(page);
   await page.evaluate(() => (window as unknown as { __spk: { settingsStore: { getState(): { set(k: string, v: string): void } } } }).__spk.settingsStore.getState().set('language', 'simplifiedChinese'));
-  await expect(page.getByTestId('left-rail')).toContainText('胶片与相纸');
+  await expect(page.getByTestId('left-rail').getByRole('tab',{name:'材料'})).toBeVisible();
   await page.evaluate(() => (window as unknown as { __spk: { settingsStore: { getState(): { set(k: string, v: string): void } } } }).__spk.settingsStore.getState().set('language', 'english'));
-  await expect(page.getByTestId('left-rail')).toContainText('Film and Print');
+  await expect(page.getByTestId('left-rail').getByRole('tab',{name:'Materials'})).toBeVisible();
 });
 
 test('the export page names the file and holds the frame while it runs', async ({ page }) => {
@@ -193,6 +196,7 @@ for (const scale of [100, 115, 130]) {
     await page.getByTestId('canvas').click();
     await page.keyboard.press('Control+a');
     expect(await state(page, 's.picked.length')).toBe(8);
+    await page.getByRole('tab',{name:'预设',exact:true}).click();
     const buttons = page.locator('.clipboard-actions button');
     await expect(buttons).toHaveCount(3);
     for (const b of await buttons.all()) {

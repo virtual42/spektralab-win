@@ -1,3 +1,4 @@
+import { captureActive } from './photoGrade';
 // whiteBalance.ts — camera white balance at decode (the Mac's
 // `DecodeSettings.WhiteBalance` and `WhiteBalanceBoxes` in `Model/Sidecar.swift`,
 // the setters in `Model/Session.swift`), and its wire form (HOST-PROTOCOL §3,
@@ -87,18 +88,23 @@ export function withPreset(d: DecodeSettings, asShot: AsShot | null, mode: White
 
 const RAW_EXT = new Set<string>(RAW_EXTENSIONS);
 export function isRawPath(path: string): boolean {
-  return RAW_EXT.has((path.split('.').pop() ?? '').toLowerCase());
+  return RAW_EXT.has((path.replace(/\.spkvariant$/i, '').split('.').pop() ?? '').toLowerCase());
 }
 
 export interface WireDecode {
   white_balance: { mode: 'as_shot' } | { mode: 'custom'; temperature_k: number; tint: number };
   lens_correction?: boolean;
+  lens_profile?: DecodeSettings['lensProfile'];
+  lens_strength?:number;
+  lens_hide_edges?:boolean;
+  capture?:DecodeSettings['capture'];
 }
 
 /** `open.decode` / `redecode.decode` for a RAW; null for anything else (the host refuses it there). */
 export function decodeWire(d: DecodeSettings, isRaw: boolean): WireDecode | null {
-  if (!isRaw) return null;
-  const lens = d.lensCorrection ? { lens_correction: true } : {};
+  const lens = d.lensCorrection ? { lens_correction: true,...(d.lensProfile?{lens_profile:d.lensProfile,lens_strength:d.lensStrength??1,lens_hide_edges:d.lensHideEdges!==false}:{}) } : { ...(d.lensProfile?{lens_correction:false}:{}) };
+  if(captureActive(d.capture))Object.assign(lens,{capture:d.capture});
+  if(!isRaw)return d.lensProfile||captureActive(d.capture)?{white_balance:{mode:'as_shot'},...lens}:null;
   if (modeOf(d) === 'As Shot') return { white_balance: { mode: 'as_shot' }, ...lens };
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
   return { white_balance: { mode: 'custom', temperature_k: clamp(d.temperature, 2000, 50000), tint: clamp(d.tint, -150, 150) }, ...lens };

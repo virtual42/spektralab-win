@@ -1,11 +1,14 @@
 #include "params.hpp"
+#include "local_mask_data.hpp"
 
 #include "camera_filters.hpp"
+#include "diffusion_psf.hpp"
 #include "halation_psf.hpp"
 
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <unordered_map>
 
@@ -48,6 +51,40 @@ const SchemaField kFields[] = {
     {"auto_exposure_method",     "camera.auto_exposure_method",           S, SHOOT, false, 0, 0, false},
     {"exposure_baseline_ev",     "camera.exposure_baseline_ev",           F, SHOOT, true, -64.0, 64.0, false},
     {"film_format_mm",           "camera.film_format_mm",                 F, SHOOT, true, 4.0, 200.0, false},
+    {"diffusion_filter_active",          "camera.diffusion_filter.active",          B, SHOOT, false, 0, 0, false},
+    {"diffusion_filter_family",          "camera.diffusion_filter.filter_family",   S, SHOOT, false, 0, 0, false},
+    {"diffusion_filter_strength",        "camera.diffusion_filter.strength",        F, SHOOT, true, 0.0, 2.0, false},
+    {"diffusion_filter_spatial_scale",   "camera.diffusion_filter.spatial_scale",   F, SHOOT, true, 0.25, 4.0, false},
+    {"diffusion_filter_halo_warmth",     "camera.diffusion_filter.halo_warmth",     F, SHOOT, true, -1.5, 1.5, false},
+    {"diffusion_filter_core_intensity",  "camera.diffusion_filter.core_intensity",  F, SHOOT, true, 0.0, 4.0, false},
+    {"diffusion_filter_core_size",       "camera.diffusion_filter.core_size",       F, SHOOT, true, 0.25, 4.0, false},
+    {"diffusion_filter_halo_intensity",  "camera.diffusion_filter.halo_intensity",  F, SHOOT, true, 0.0, 4.0, false},
+    {"diffusion_filter_halo_size",       "camera.diffusion_filter.halo_size",       F, SHOOT, true, 0.25, 4.0, false},
+    {"diffusion_filter_bloom_intensity", "camera.diffusion_filter.bloom_intensity", F, SHOOT, true, 0.0, 4.0, false},
+    {"diffusion_filter_bloom_size",      "camera.diffusion_filter.bloom_size",      F, SHOOT, true, 0.25, 4.0, false},
+    {"enlarger_diffusion_filter_active",          "enlarger.diffusion_filter.active",          B, PRINT, false, 0, 0, false},
+    {"enlarger_diffusion_filter_family",          "enlarger.diffusion_filter.filter_family",   S, PRINT, false, 0, 0, false},
+    {"enlarger_diffusion_filter_strength",        "enlarger.diffusion_filter.strength",        F, PRINT, true, 0.0, 2.0, false},
+    {"enlarger_diffusion_filter_spatial_scale",   "enlarger.diffusion_filter.spatial_scale",   F, PRINT, true, 0.25, 4.0, false},
+    {"enlarger_diffusion_filter_halo_warmth",     "enlarger.diffusion_filter.halo_warmth",     F, PRINT, true, -1.5, 1.5, false},
+    {"enlarger_diffusion_filter_core_intensity",  "enlarger.diffusion_filter.core_intensity",  F, PRINT, true, 0.0, 4.0, false},
+    {"enlarger_diffusion_filter_core_size",       "enlarger.diffusion_filter.core_size",       F, PRINT, true, 0.25, 4.0, false},
+    {"enlarger_diffusion_filter_halo_intensity",  "enlarger.diffusion_filter.halo_intensity",  F, PRINT, true, 0.0, 4.0, false},
+    {"enlarger_diffusion_filter_halo_size",       "enlarger.diffusion_filter.halo_size",       F, PRINT, true, 0.25, 4.0, false},
+    {"enlarger_diffusion_filter_bloom_intensity", "enlarger.diffusion_filter.bloom_intensity", F, PRINT, true, 0.0, 4.0, false},
+    {"enlarger_diffusion_filter_bloom_size",      "enlarger.diffusion_filter.bloom_size",      F, PRINT, true, 0.25, 4.0, false},
+    {"rgb_to_raw_method", "settings.rgb_to_raw_method", S, SHOOT, false, 0, 0, false},
+    {"input_gamut_active", "io.input_gamut_compress.active", B, SHOOT, false, 0, 0, false},
+    {"input_gamut_algorithm", "io.input_gamut_compress.algorithm", S, SHOOT, false, 0, 0, false},
+    {"output_gamut_algorithm", "io.output_gamut_compress.algorithm", S, PRINT, false, 0, 0, false},
+    {"print_morph_active", "print_render.density_curves_morph.active", B, PRINT, false, 0, 0, false},
+    {"print_gamma_factor", "print_render.density_curves_morph.gamma_factor", F, PRINT, false, 0, 0, false},
+    {"print_gamma_factor_fast", "print_render.density_curves_morph.gamma_factor_fast", F, PRINT, false, 0, 0, false},
+    {"print_gamma_factor_slow", "print_render.density_curves_morph.gamma_factor_slow", F, PRINT, false, 0, 0, false},
+    {"print_gamma_factor_red", "print_render.density_curves_morph.gamma_factor_red", F, PRINT, false, 0, 0, false},
+    {"print_gamma_factor_green", "print_render.density_curves_morph.gamma_factor_green", F, PRINT, false, 0, 0, false},
+    {"print_gamma_factor_blue", "print_render.density_curves_morph.gamma_factor_blue", F, PRINT, false, 0, 0, false},
+    {"print_developer_exhaustion", "print_render.density_curves_morph.developer_exhaustion", F, PRINT, true, 0.0, 1.0, false},
     {"lens_blur_um",             "camera.lens_blur_um",                   F, SHOOT, true, 0.0, 200.0, false},
     {"halation_active",          "film_render.halation.active",           B, SHOOT, false, 0, 0, false},
     {"halation_amount",          "film_render.halation.halation_amount",  F, SHOOT, true, 0.0, 4.0, false},
@@ -59,10 +96,12 @@ const SchemaField kFields[] = {
     {"density_curve_gamma",      "film_render.density_curve_gamma",       F, SHOOT, true, 0.2, 4.0, false},
     {"input_color_space",        "io.input_color_space",                  S, SHOOT, false, 0, 0, false},
     {"input_cctf_decoding",      "io.input_cctf_decoding",                B, SHOOT, false, 0, 0, false},
-    {"geometry_crop_x",          "io.geometry.crop_x",                    F, SHOOT, true, 0.0, 1.0, false},
-    {"geometry_crop_y",          "io.geometry.crop_y",                    F, SHOOT, true, 0.0, 1.0, false},
-    {"geometry_crop_w",          "io.geometry.crop_w",                    F, SHOOT, true, 1e-4, 1.0, false},
-    {"geometry_crop_h",          "io.geometry.crop_h",                    F, SHOOT, true, 1e-4, 1.0, false},
+    {"geometry_crop_x",          "io.geometry.crop_x",                    F, SHOOT, true, -0.5, 1.0, false},
+    {"geometry_crop_y",          "io.geometry.crop_y",                    F, SHOOT, true, -0.5, 1.0, false},
+    {"geometry_crop_w",          "io.geometry.crop_w",                    F, SHOOT, true, 1e-4, 1.415, false},
+    {"geometry_crop_h",          "io.geometry.crop_h",                    F, SHOOT, true, 1e-4, 1.415, false},
+    {"geometry_vertical", "io.geometry.vertical", F, SHOOT, true, -30, 30, false},
+    {"geometry_horizontal", "io.geometry.horizontal", F, SHOOT, true, -30, 30, false},
     {"geometry_rotation_deg",    "io.geometry.rotation_deg",              F, SHOOT, true, -45.0, 45.0, false},
     {"geometry_quarter_turns",   "io.geometry.quarter_turns",             I, SHOOT, true, 0, 3, false},
     {"geometry_flip_h",          "io.geometry.flip_h",                    B, SHOOT, false, 0, 0, false},
@@ -216,6 +255,17 @@ const SchemaField kFields[] = {
     // the few print-layer fields that still invalidates a cached negative: the
     // live tier's was made at the old size, and `spk_set_params` drops that
     // tier's state when this changes.
+    {"overscan_perforation",     "film_render.overscan.perforation",            S, SHOOT, false, 0, 0, false},
+    {"date_imprint_data_placement", "film_render.date_imprint.data_placement",  S, SHOOT, false, 0, 0, false},
+    {"date_imprint_data_leader",    "film_render.date_imprint.data_leader",     S, SHOOT, false, 0, 0, false},
+    {"leak_kind",                "film_render.leak.kind",                       S, SHOOT, false, 0, 0, false},
+    {"leak_amount",              "film_render.leak.amount",                     F, SHOOT, true, 0.0, 4.0, false},
+    {"leak_rate",                "film_render.leak.rate",                       F, SHOOT, true, 0.0, 1.0, false},
+    {"leak_front",               "film_render.leak.front",                      F, SHOOT, true, -1.0, 1.0, false},
+    {"leak_seed",                "film_render.leak.seed",                       I, SHOOT, true, 0.0, 2147483647.0, false},
+    {"leak_edge",                "film_render.leak.edge",                       F, SHOOT, true, 0.0, 4.0, false},
+    {"local_scene_masks", "camera.local_scene_masks", S, SHOOT, false, 0, 0, false},
+    {"scene_curve", "camera.scene_curve", S, SHOOT, false, 0, 0, false},
     {"preview_long_edge",        "io.preview_long_edge",                  I, PRINT, true, 800.0, 8192.0, false},};
 
 const SchemaField* find_field(const std::string& name) {
@@ -230,6 +280,35 @@ const SchemaField* find_field(const std::string& name) {
 // error here and a test failure there, never a silently ignored slider.
 
 double* float_slot(Params& p, const std::string& path) {
+    if (path == "film_render.leak.amount") return &p.film_render.leak.amount;
+    if (path == "film_render.leak.rate") return &p.film_render.leak.rate;
+    if (path == "film_render.leak.front") return &p.film_render.leak.front;
+    if (path == "film_render.leak.edge") return &p.film_render.leak.edge;
+    if (path == "camera.diffusion_filter.strength") return &p.camera.diffusion_filter.strength;
+    if (path == "camera.diffusion_filter.spatial_scale") return &p.camera.diffusion_filter.spatial_scale;
+    if (path == "camera.diffusion_filter.halo_warmth") return &p.camera.diffusion_filter.halo_warmth;
+    if (path == "camera.diffusion_filter.core_intensity") return &p.camera.diffusion_filter.core_intensity;
+    if (path == "camera.diffusion_filter.core_size") return &p.camera.diffusion_filter.core_size;
+    if (path == "camera.diffusion_filter.halo_intensity") return &p.camera.diffusion_filter.halo_intensity;
+    if (path == "camera.diffusion_filter.halo_size") return &p.camera.diffusion_filter.halo_size;
+    if (path == "camera.diffusion_filter.bloom_intensity") return &p.camera.diffusion_filter.bloom_intensity;
+    if (path == "camera.diffusion_filter.bloom_size") return &p.camera.diffusion_filter.bloom_size;
+    if (path == "enlarger.diffusion_filter.strength") return &p.enlarger.diffusion_filter.strength;
+    if (path == "enlarger.diffusion_filter.spatial_scale") return &p.enlarger.diffusion_filter.spatial_scale;
+    if (path == "enlarger.diffusion_filter.halo_warmth") return &p.enlarger.diffusion_filter.halo_warmth;
+    if (path == "enlarger.diffusion_filter.core_intensity") return &p.enlarger.diffusion_filter.core_intensity;
+    if (path == "enlarger.diffusion_filter.core_size") return &p.enlarger.diffusion_filter.core_size;
+    if (path == "enlarger.diffusion_filter.halo_intensity") return &p.enlarger.diffusion_filter.halo_intensity;
+    if (path == "enlarger.diffusion_filter.halo_size") return &p.enlarger.diffusion_filter.halo_size;
+    if (path == "enlarger.diffusion_filter.bloom_intensity") return &p.enlarger.diffusion_filter.bloom_intensity;
+    if (path == "enlarger.diffusion_filter.bloom_size") return &p.enlarger.diffusion_filter.bloom_size;
+    if (path == "print_render.density_curves_morph.gamma_factor") return &p.print_render.density_curves_morph.gamma_factor;
+    if (path == "print_render.density_curves_morph.gamma_factor_fast") return &p.print_render.density_curves_morph.gamma_factor_fast;
+    if (path == "print_render.density_curves_morph.gamma_factor_slow") return &p.print_render.density_curves_morph.gamma_factor_slow;
+    if (path == "print_render.density_curves_morph.gamma_factor_red") return &p.print_render.density_curves_morph.gamma_factor_red;
+    if (path == "print_render.density_curves_morph.gamma_factor_green") return &p.print_render.density_curves_morph.gamma_factor_green;
+    if (path == "print_render.density_curves_morph.gamma_factor_blue") return &p.print_render.density_curves_morph.gamma_factor_blue;
+    if (path == "print_render.density_curves_morph.developer_exhaustion") return &p.print_render.density_curves_morph.developer_exhaustion;
     if (path == "camera.exposure_compensation_ev") return &p.camera.exposure_compensation_ev;
     if (path == "camera.exposure_baseline_ev") return &p.camera.exposure_baseline_ev;
     if (path == "camera.film_format_mm") return &p.camera.film_format_mm;
@@ -243,6 +322,8 @@ double* float_slot(Params& p, const std::string& path) {
     if (path == "io.geometry.crop_y") return &p.io.geometry.crop_y;
     if (path == "io.geometry.crop_w") return &p.io.geometry.crop_w;
     if (path == "io.geometry.crop_h") return &p.io.geometry.crop_h;
+    if (path == "io.geometry.vertical") return &p.io.geometry.vertical;
+    if (path == "io.geometry.horizontal") return &p.io.geometry.horizontal;
     if (path == "io.geometry.rotation_deg") return &p.io.geometry.rotation_deg;
     if (path == "enlarger.print_exposure") return &p.enlarger.print_exposure;
     if (path == "enlarger.m_filter_shift") return &p.enlarger.m_filter_shift;
@@ -282,6 +363,10 @@ double* float_slot(Params& p, const std::string& path) {
 }
 
 bool* bool_slot(Params& p, const std::string& path) {
+    if (path == "io.input_gamut_compress.active") return &p.io.input_gamut_compress.active;
+    if (path == "camera.diffusion_filter.active") return &p.camera.diffusion_filter.active;
+    if (path == "enlarger.diffusion_filter.active") return &p.enlarger.diffusion_filter.active;
+    if (path == "print_render.density_curves_morph.active") return &p.print_render.density_curves_morph.active;
     if (path == "camera.auto_exposure") return &p.camera.auto_exposure;
     if (path == "film_render.halation.active") return &p.film_render.halation.active;
     if (path == "film_render.halation.antihalation_removed")
@@ -312,6 +397,17 @@ bool* bool_slot(Params& p, const std::string& path) {
 }
 
 std::string* str_slot(Params& p, const std::string& path) {
+    if (path == "camera.local_scene_masks") return &p.camera.local_scene_masks;
+    if (path == "camera.scene_curve") return &p.camera.scene_curve;
+    if (path == "film_render.leak.kind") return &p.film_render.leak.kind;
+    if (path == "film_render.date_imprint.data_placement") return &p.film_render.date_imprint.data_placement;
+    if (path == "film_render.date_imprint.data_leader") return &p.film_render.date_imprint.data_leader;
+    if (path == "film_render.overscan.perforation") return &p.film_render.overscan.perforation;
+    if (path == "camera.diffusion_filter.filter_family") return &p.camera.diffusion_filter.filter_family;
+    if (path == "enlarger.diffusion_filter.filter_family") return &p.enlarger.diffusion_filter.filter_family;
+    if (path == "settings.rgb_to_raw_method") return &p.settings.rgb_to_raw_method;
+    if (path == "io.input_gamut_compress.algorithm") return &p.io.input_gamut_compress.algorithm;
+    if (path == "io.output_gamut_compress.algorithm") return &p.io.output_gamut_compress.algorithm;
     if (path == "film.info.stock") return &p.film_stock;
     if (path == "print.info.stock") return &p.print_stock;
     if (path == "io.input_color_space") return &p.io.input_color_space;
@@ -337,6 +433,7 @@ std::string* str_slot(Params& p, const std::string& path) {
 }
 
 int* int_slot(Params& p, const std::string& path) {
+    if (path == "film_render.leak.seed") return &p.film_render.leak.seed;
     if (path == "io.geometry.quarter_turns") return &p.io.geometry.quarter_turns;
     if (path == "io.preview_long_edge") return &p.io.preview_long_edge;
     if (path == "settings.strip_rows") return &p.settings.strip_rows;
@@ -377,6 +474,39 @@ bool is_known_camera_filter(const std::string& name) {
     if (name.empty()) return true;
     for (const CameraFilter& f : kCameraFilters) if (name == f.name) return true;
     return false;
+}
+
+bool parse_scene_curve(const std::string& text, std::vector<float>& table, size_t& n, std::string& error) {
+    table.clear();
+    n = 0;
+    if (text.empty()) return true;
+    if (text.size() > 1024 * 1024) { error = "scene_curve is too large"; return false; }
+    const char* p = text.c_str();
+    while (*p) {
+        char* end = nullptr;
+        const double v = std::strtod(p, &end);
+        if (end == p || !std::isfinite(v) || v < 0.0 || v > 1.0) {
+            error = "'scene_curve' must be comma-separated numbers in 0..1";
+            table.clear();
+            return false;
+        }
+        if (table.size() >= 5 * 4096) { error = "scene_curve has too many samples"; return false; }
+        table.push_back(float(v));
+        p = end;
+        if (*p == ',') ++p;
+        else if (*p) {
+            error = "'scene_curve' must be comma-separated numbers in 0..1";
+            table.clear();
+            return false;
+        }
+    }
+    if (table.size() % kSceneCurveRows != 0 || table.size() / kSceneCurveRows < 2) {
+        error = "'scene_curve' must hold five rows of at least two samples (rgb, luma, r, g, b)";
+        table.clear();
+        return false;
+    }
+    n = table.size() / kSceneCurveRows;
+    return true;
 }
 
 const std::vector<SchemaField>& schema_fields() {
@@ -426,7 +556,8 @@ bool validate_delta(const Json& delta, std::string& error, std::string& param) {
         // for a float field rather than letting `true` become 1.0.
         const bool wrong =
             (f->type == FieldType::Float && !v.is_number()) ||
-            (f->type == FieldType::Int && !v.is_number()) ||
+            (f->type == FieldType::Int && (!v.is_number() || std::trunc(v.as_double()) != v.as_double() ||
+                v.as_double() < std::numeric_limits<int>::min() || v.as_double() > std::numeric_limits<int>::max())) ||
             (f->type == FieldType::Bool && !v.is_bool()) ||
             (f->type == FieldType::Str && !v.is_string());
         if (wrong) {
@@ -436,6 +567,24 @@ bool validate_delta(const Json& delta, std::string& error, std::string& param) {
         }
         // A closed set of names is not a range, so `has_range` cannot express
         // it; this, `contrast_mask_scheme` and `scene_latitude_norm` are the enumerated strings.
+        if (kv.first.rfind("print_gamma_factor", 0) == 0 && !(v.as_double() > 0.0)) {
+            error = "print gamma factors must be positive"; param = kv.first; return false;
+        }
+        if ((kv.first == "rgb_to_raw_method" && v.as_string() != "hanatos2025" && v.as_string() != "mallett2019") ||
+            (kv.first == "input_gamut_algorithm" && v.as_string() != "xy" && v.as_string() != "oklch") ||
+            (kv.first == "output_gamut_algorithm" && v.as_string() != "cam16ucs" && v.as_string() != "off" && v.as_string() != "aces_rgc" && v.as_string() != "oklch" && v.as_string() != "oklrab" && v.as_string() != "jzazbz")) {
+            error = "unknown algorithm for " + kv.first; param = kv.first; return false;
+        }
+        if ((kv.first == "diffusion_filter_family" || kv.first == "enlarger_diffusion_filter_family") && !diffusion::family_shape(v.as_string())) {
+            error = "unknown diffusion filter family"; param = kv.first; return false;
+        }
+        if ((kv.first == "leak_kind" && v.as_string() != "off" && v.as_string() != "auto" && v.as_string() != "band" && v.as_string() != "wash" && v.as_string() != "spot") ||
+            (kv.first == "overscan_perforation" && v.as_string() != "none" && v.as_string() != "ks65") ||
+            (kv.first == "date_imprint_data_placement" && v.as_string() != "gap" && v.as_string() != "perfs")) {
+            error = "unknown value for " + kv.first; param = kv.first; return false;
+        }
+        if (kv.first == "local_scene_masks" && !v.as_string().empty()) { Json layers; if (v.as_string().size()>4000000 || !Json::parse(v.as_string(),layers,error) || !masks::validate(layers,error)) { param=kv.first; return false; } }
+        if (kv.first == "scene_curve") { std::vector<float> table; size_t n = 0; if (!parse_scene_curve(v.as_string(), table, n, error)) { param = kv.first; return false; } }
         if (kv.first == "camera_filter" && !is_known_camera_filter(v.as_string())) {
             error = "'camera_filter' = '" + v.as_string() +
                     "' is not a camera filter ('' for none, w8, w11, w12, w15, w21, w25, w47, w58)";
@@ -500,17 +649,32 @@ void apply_delta(Params& params, const Json& delta) {
     }
 }
 
-Json read_params(const Params& params) {
-    Params& p = const_cast<Params&>(params);   // the slot lookups are read-only here
-    Json out = Json::object();
-    for (const SchemaField& f : kFields) {
-        switch (f.type) {
-            case FieldType::Float: out.set(f.name, Json(*float_slot(p, f.path))); break;
-            case FieldType::Bool: out.set(f.name, Json(*bool_slot(p, f.path))); break;
-            case FieldType::Str: out.set(f.name, Json(*str_slot(p, f.path))); break;
-            case FieldType::Int: out.set(f.name, Json(double(*int_slot(p, f.path)))); break;
-        }
+static Json read_field(Params& p, const SchemaField& f) {
+    switch (f.type) {
+        case FieldType::Float: return Json(*float_slot(p, f.path));
+        case FieldType::Bool: return Json(*bool_slot(p, f.path));
+        case FieldType::Str: return Json(*str_slot(p, f.path));
+        case FieldType::Int: return Json(double(*int_slot(p, f.path)));
     }
+    return {};
+}
+
+Json changed_params(const Params& current, const Json& validated) {
+    Params& p = const_cast<Params&>(current);   // the slot lookups are read-only here
+    Json changed = Json::object();
+    for (const auto& [name, value] : validated.fields()) {
+        const auto& field = *find_field(name);
+        const bool same = field.type == FieldType::Str ? *str_slot(p, field.path) == value.as_string()
+                                                       : read_field(p, field) == value;
+        if (!same) changed.set(name, value);
+    }
+    return changed;
+}
+
+Json read_params(const Params& params) {
+    Params& p = const_cast<Params&>(params);
+    Json out = Json::object();
+    for (const SchemaField& f : kFields) out.set(f.name, read_field(p, f));
     return out;
 }
 

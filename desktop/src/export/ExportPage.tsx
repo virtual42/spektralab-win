@@ -1,3 +1,6 @@
+import { tf } from '../i18n';
+import { tl } from '../i18n';
+import { estimateFileBytes, filmExportRefusal } from './recipes';
 // ExportPage.tsx — the export page (`Export/ExportPage.swift`, drawn to
 // `reference_layout/Export_Page`): recipes on the left, the frame in the
 // middle, the batch (the picked frames) on the right.
@@ -6,10 +9,10 @@
 // on the same photograph. The host opens private frames one at a time.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Checkbox, NumberField, PillMenu, ScrubSlider, Section } from '../controls/controls';
+import { Checkbox, NumberField, ParameterReset, PillMenu, ScrubSlider, Section, SectionList } from '../controls/controls';
 import { t, tz } from '../i18n';
-import { platform, baseName, dirName } from '../platform';
-import { sessionStore, setPages, useSession } from '../state/session';
+import { platform, baseName } from '../platform';
+import { sessionStore, setPages, useSession, select, nextPhotoStocks } from '../state/session';
 import { settingsStore } from '../state/settings';
 import { host, type ProofReply } from '../host/client';
 import { hostMessage } from '../host/messages';
@@ -18,7 +21,7 @@ import { GEOMETRY_DEFAULT } from '@shared/geometry';
 import { isPairPath } from '@shared/pair';
 import { paintOutput } from '../canvas/colorSpace';
 import { type ExportRecipe, editRecipe, recipeSummary, DEFAULT_RECIPES, NAME_TOKENS, EXPORT_SPACES, type NameToken, decodeRecipes, extensionOf } from './recipes';
-import { captureExportFrames, exportCube, exportFrame, renderProof, hostWrites, outputFor, targetFor, type ExportJob, type ExportOutcome } from './exporter';
+import { captureExportFrames, exportCaptureDate, exportCube, exportFrame, renderProof, hostWrites, outputFor, targetFor, type ExportJob, type ExportOutcome } from './exporter';
 
 const TOKEN_LABEL: Record<NameToken, () => string> = {
   originalName: () => tz('Org. Name', '原文件名'),
@@ -51,47 +54,25 @@ export function progressPercent(p: ExportProgress): number {
 }
 
 export function progressText(p: ExportProgress): string {
-  const base = tz(`${p.done} of ${p.total} processed`, `已处理 ${p.done} / ${p.total}`);
+  const base = tf("{{n0}} of {{n1}} processed", "已处理 {{n0}} / {{n1}}", { n0: p.done, n1: p.total });
   if (p.stopped) return `${base} · ${tz('stopped', '已停止')}`;
   if (p.done >= p.total || !p.stage) return base;
   return `${base} · ${(STAGE_LABEL[p.stage] ?? (() => p.stage!))()} ${Math.round(p.fraction * 100)}%`;
 }
 
-/** The finished batch, in a dialog: what was written, what was not, and the
- * folder. A stopped batch is not announced; the page shows where it stopped. */
-export async function reportFinished(outcomes: readonly ExportOutcome[]): Promise<void> {
-  if (!outcomes.length || outcomes.some((o) => o.kind === 'cancelled')) return;
-  const written = outcomes.filter((o): o is Extract<ExportOutcome, { kind: 'written' }> => o.kind === 'written');
-  const failed = outcomes.filter((o): o is Extract<ExportOutcome, { kind: 'failed' }> => o.kind === 'failed');
-  const skipped = outcomes.length - written.length - failed.length;
-  const lines = [tz(
-    `${written.length} written, ${skipped} skipped, ${failed.length} failed.`,
-    `已写入 ${written.length} 张，跳过 ${skipped} 张，失败 ${failed.length} 张。`,
-  )];
-  if (written[0]) lines.push(tz(`Folder: ${dirName(written[0].path)}`, `文件夹：${dirName(written[0].path)}`));
-  if (failed[0]) lines.push(failed[0].message);
-  const title = tz('Export finished', '导出完成');
-  if (!written[0]) {
-    await platform().message(title, lines.join('\n'), 'warning');
-    return;
-  }
-  const show = await platform().confirm(title,
-    `${lines.join('\n')}\n\n${tz('Show the files in their folder?', '是否在文件夹中显示这些文件？')}`,
-    failed.length ? 'warning' : 'info');
-  if (show) await platform().reveal(written[0].path);
-}
-
-async function loadRecipes(): Promise<ExportRecipe[]> {
-  try {
-    return decodeRecipes(await platform().storeRead('Export', 'recipes.json'));
-  } catch {
-    return DEFAULT_RECIPES;
-  }
+function resultText(outcomes: readonly ExportOutcome[], total: number, stopped: boolean) {
+  const counts = {written:0, skipped:0, failed:0, cancelled:0};
+  for (const o of outcomes) counts[o.kind]++;
+  if (stopped) counts.cancelled = Math.max(counts.cancelled, total-counts.written-counts.skipped-counts.failed);
+  const summary = tf('{{written}} written, {{skipped}} skipped, {{failed}} failed, {{cancelled}} cancelled',
+    '写入 {{written}} 张，跳过 {{skipped}} 张，失败 {{failed}} 张，取消 {{cancelled}} 张', counts);
+  const remaining = total - counts.written - counts.skipped - counts.failed - counts.cancelled;
+  return remaining > 0 ? summary + tf(' · {{n}} not started',' · {{n}} 张未开始',{n:remaining}) : summary;
 }
 
 export function ExportPage() {
   const open = useSession((s) => s.exportOpen);
-  const picked = useSession((s) => s.picked);
+  const picked = useSession((s) => s.exportTargets ?? s.picked);
   const selection = useSession((s) => s.selection);
   const batch = useSession((s) => s.batchExporting);
   const catalog = useSession((s) => s.catalog);
@@ -112,23 +93,43 @@ export function ExportPage() {
   const [proofBusy, setProofBusy] = useState(false);
   const [proofEdge, setProofEdge] = useState(2048);
   const proofGeneration = useRef(0);
+  const lastProof = useRef<{ key:string; image:ProofReply } | null>(null);
   const [recipes, setRecipes] = useState<ExportRecipe[]>(DEFAULT_RECIPES);
+  const [recipesReady, setRecipesReady] = useState(false);
+  const [savingRecipe, setSavingRecipe] = useState(false);
+  const [recipeError, setRecipeError] = useState('');
+  const savedRecipes = useRef(recipes);
+  const recipeWrites = useRef(Promise.resolve());
+  const recipeRevision = useRef(0);
   const [current, setCurrent] = useState(0);
   const [log, setLog] = useState<{ name: string; outcome: ExportOutcome }[]>([]);
+  const [result, setResult] = useState<string | null>(null);
+  const [pulse, setPulse] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
-  const [sample, setSample] = useState('');
+  const fallbackDate = useMemo(() => open ? new Date() : undefined, [open]);
+  const [viewMode, setViewMode] = useState<'viewer'|'grid'>('viewer');
   const stop = useRef(false);
   const active = useRef<ExportJob | null>(null);
   const proof = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
-    if (open) void loadRecipes().then(setRecipes);
+    let present = true;
+    setRecipesReady(false);
+    if (open) void recipeWrites.current.then(async () => {
+      try {
+        const stored = decodeRecipes(await platform().storeRead('Export', 'recipes.json'));
+        if (present) { savedRecipes.current = stored; setRecipes(stored); setRecipeError(''); setRecipesReady(true); }
+      } catch (e) {
+        if (present) setRecipeError(tz('Could not read export recipes.', '无法读取导出配方。') + ' ' + String(e));
+      }
+    });
+    return () => { present = false; };
   }, [open]);
 
   // A page opened anew starts clean: the previous batch's bar text and log
   // belong to that batch. (The page cannot be closed while one runs.)
   useEffect(() => {
-    if (open && !sessionStore.getState().batchExporting) { setProgress(null); setLog([]); }
+    if (open && !sessionStore.getState().batchExporting) setProgress(null);
   }, [open]);
 
   const r = recipes[Math.min(current, recipes.length - 1)] ?? DEFAULT_RECIPES[0]!;
@@ -136,21 +137,37 @@ export function ExportPage() {
   // collision policy and lossless packing cannot change its pixels; JPEG
   // compression is deliberately not simulated by the proof service.
   const proofRecipe = useMemo<ExportRecipe>(() => ({ ...DEFAULT_RECIPES[0]!,
-    format: r.format, bitDepth: r.bitDepth, colorSpace: r.colorSpace, longEdge: r.longEdge,
-  }), [r.format, r.bitDepth, r.colorSpace, r.longEdge]);
+    format: r.format, bitDepth: r.bitDepth, colorSpace: r.colorSpace, longEdge: r.longEdge, sizeMode:r.sizeMode,
+  }), [r.format, r.bitDepth, r.colorSpace, r.longEdge,r.sizeMode]);
   const proofNoFilm = proofRecipe.format !== 'di' && sidecar.noFilm === true;
-  const bypassRefusal = sidecar.noFilm && proofRecipe.format === 'di' ? tz('Enable film simulation before exporting a Digital Intermediate.', '请启用胶片模拟后再导出数字中间片。') : !proofNoFilm ? null
+  const bypassRefusal = filmExportRefusal(r, sidecar.noFilm === true) ?? (!proofNoFilm ? null
     : pair || (selection && isPairPath(selection)) || params.filmEdge.pair
       ? tz('Export without film simulation is unavailable for half-frame pairs. Enable film simulation.', '半格拼接不能关闭胶片模拟，请启用胶片模拟后导出。')
       : !gate.noFilm
         ? tz('This engine cannot export without film simulation. Update the engine or enable film simulation.', '此引擎不支持不应用胶片模拟的导出。请更新引擎或启用胶片模拟。')
-        : null;
+        : null);
   // A pending recipe may keep the same photograph and film mode's last
   // proof. Neither a new photograph nor a bypass toggle inherits old pixels.
   const proofImage = proofResult?.path === selection && proofResult.noFilm === proofNoFilm ? proofResult.image : null;
   const save = (next: ExportRecipe[]) => {
+    if (!recipesReady) return;
+    const revision = ++recipeRevision.current;
     setRecipes(next);
-    void platform().storeWrite('Export', 'recipes.json', next).catch(() => {});
+    setSavingRecipe(true);
+    recipeWrites.current = recipeWrites.current.then(async () => {
+      try {
+        await platform().storeWrite('Export', 'recipes.json', next);
+        savedRecipes.current = next;
+        if (revision === recipeRevision.current) setRecipeError('');
+      } catch (e) {
+        if (revision !== recipeRevision.current) return;
+        setRecipes(savedRecipes.current);
+        setCurrent(i => Math.min(i, savedRecipes.current.length - 1));
+        setRecipeError(tz('Could not save the export recipe.', '导出配方保存失败。') + ' ' + String(e));
+      } finally {
+        if (revision === recipeRevision.current) setSavingRecipe(false);
+      }
+    });
   };
   const edit = (patch: Partial<ExportRecipe>) => {
     const next = editRecipe(recipes, current, patch);
@@ -158,15 +175,13 @@ export function ExportPage() {
     setCurrent(next.current);
   };
 
-  useEffect(() => {
-    if (!selection) return;
-    void targetFor(r, { path: selection, params }, catalog).then((x) => setSample(`${x.base}.${extensionOf(r)}`));
-  }, [r, selection, params, catalog]);
+  const dateTaken = exportCaptureDate(metadata, pair ? pairInfo : null);
+  const sample = selection ? `${targetFor(r, { path: selection, params, dateTaken }, catalog, fallbackDate).base}.${extensionOf(r)}` : '';
 
   useLayoutEffect(() => {
     const c = proof.current;
-    if (c && proofImage) paintOutput(c, proofImage);
-  }, [proofImage, open]);
+    if (viewMode==='viewer' && c && proofImage) paintOutput(c, proofImage);
+  }, [proofImage, open, viewMode]);
 
   useEffect(() => {
     const pane = proof.current?.parentElement;
@@ -178,7 +193,7 @@ export function ExportPage() {
     });
     observer.observe(pane);
     return () => observer.disconnect();
-  }, [open]);
+  }, [open,viewMode]);
 
   useEffect(() => {
     const generation = ++proofGeneration.current;
@@ -187,7 +202,7 @@ export function ExportPage() {
     if (bypassRefusal) {
       setProofResult(null); setProofStatus(bypassRefusal); return;
     }
-    if (!open || !selection || batch || developing || !engineSession) {
+    if (!open || viewMode!=='viewer' || !selection || batch || developing || !engineSession) {
       setProofStatus(open && selection ? tz('Waiting for the image…', '正在等待照片…') : '');
       return;
     }
@@ -211,9 +226,11 @@ export function ExportPage() {
             settingsStore.getState().recalculateEffectsAfterCrop, () => obsolete, settingsStore.getState());
           if (obsolete || !item) return;
           if ('error' in item) throw new Error(item.error);
-          const result = await renderProof(recipe, item.frame, catalog, hello.methods, display ?? 'srgb', proofEdge, generation,
+          const key=JSON.stringify([engineSession,item.frame,recipe,display,proofEdge,hello.frame_options]);
+          const result = lastProof.current?.key===key ? lastProof.current.image : await renderProof(recipe, item.frame, catalog, hello.methods, display ?? 'srgb', proofEdge, generation,
             { frameOptions: hello.frame_options, cancelled: () => obsolete, active: (value) => { job = value; } });
           if (!obsolete && generation === proofGeneration.current && result) {
+            lastProof.current={key,image:result};
             setProofResult({ path: selection, format: recipe.format, noFilm: proofNoFilm, image: result });
             setProofBusy(false); setProofStatus('');
           }
@@ -226,14 +243,21 @@ export function ExportPage() {
       obsolete = true; clearTimeout(timer);
       if (job) void host().cancel(job.session, job.progressId).catch(() => {});
     };
-  }, [open, selection, batch, developing, engineSession, sidecar, native, metadata, pair, pairInfo, proofRecipe, proofNoFilm, bypassRefusal, hello, catalog, gate, display, proofEdge]);
+  }, [open, viewMode, selection, batch, developing, engineSession, sidecar, native, metadata, pair, pairInfo, proofRecipe, proofNoFilm, bypassRefusal, hello, catalog, gate, display, proofEdge]);
 
   if (!open) return null;
   const frames = picked.length ? picked : selection ? [selection] : [];
   const writesEdits = hostWrites(hello?.methods as string[] | undefined);
   const spaceSupported = ['sRGB', 'display-p3', 'prophoto'].includes(r.colorSpace) || !!hello?.export_spaces?.includes(r.colorSpace);
-  const supported = !bypassRefusal && (r.format === 'di' ? gate.digitalIntermediate && !!hello?.methods?.includes('export_cineon') : writesEdits && spaceSupported);
-  const size = native ? outputFor(r, geometry, native) : null;
+  const selectedTargetRefusal = selection && frames.includes(selection) ? bypassRefusal : null;
+  const codecRefusal = (r.hdr || r.format === 'heif') && !hello?.hdr_formats?.includes(r.format)
+    ? tz('This engine does not have the codec for this recipe.', '此引擎缺少所选配方的编解码器。') : null;
+  const supported = !selectedTargetRefusal && !codecRefusal && (r.format === 'di' ? gate.digitalIntermediate && !!hello?.methods?.includes('export_cineon') : writesEdits && spaceSupported);
+  const finishedProof = !proofBusy && !proofStatus && proofResult?.format === r.format ? proofImage?.proof : null;
+  const size = finishedProof
+    ? { width: finishedProof.file_width, height: finishedProof.file_height }
+    : native ? outputFor(r, geometry, native) : null;
+  const estimated=size?estimateFileBytes(r,size).map(n=>(n/1024**2).toFixed(1)).join('–'):null;
   const proofMessage = proofBusy
     ? proofImage ? tz('Updating export proof…', '正在更新导出软打样…') : tz('Preparing export proof…', '正在生成导出软打样…')
     : proofStatus;
@@ -245,6 +269,7 @@ export function ExportPage() {
     const state = sessionStore.getState();
     const recipe = structuredClone(r);
     const paths = [...frames];
+    const defaults = nextPhotoStocks(), recalculate = settingsStore.getState().recalculateEffectsAfterCrop;
     const methods = state.hello?.methods ? [...state.hello.methods] : undefined;
     const selected = state.selection ? {
       path: state.selection, sidecar: structuredClone(state.sidecar),
@@ -253,7 +278,7 @@ export function ExportPage() {
       pair: state.pair, pairInfo: state.pairInfo,
     } : null;
     stop.current = false;
-    setLog([]);
+    setResult(null); setPulse(false); setLog([]);
     setProgress({ done: 0, total: paths.length, fraction: 0, stage: null });
     sessionStore.setState({ batchExporting: true });
     let done = 0;
@@ -276,26 +301,45 @@ export function ExportPage() {
       // each host call, so an external editor cannot change this batch's inputs.
       lease = await platform().workspaceBegin();
       const prepared = await captureExportFrames(paths, selected, state.catalog, state.gate,
-        settingsStore.getState().recalculateEffectsAfterCrop, () => stop.current, settingsStore.getState());
-      for (const item of prepared) {
-        if (stop.current) break;
-        const outcome: ExportOutcome = 'error' in item ? { kind: 'failed', message: item.error }
-          : await exportFrame(recipe, item.frame, state.catalog, methods, {
-            tiffOptions: state.hello?.tiff_options,
-            frameOptions: state.hello?.frame_options,
-            cancelled: () => stop.current, active: (job) => { active.current = job; },
-          });
-        platform().log(outcome.kind === 'failed' ? 'error' : 'info', `export ${baseName(item.path)}: ${JSON.stringify(outcome)}`);
-        setLog((l) => [...l, { name: baseName(item.path), outcome }]);
-        outcomes.push(outcome);
-        if (outcome.kind === 'cancelled') break;
-        setProgress({ done: ++done, total: paths.length, fraction: 0, stage: null });
+        recalculate, () => stop.current, defaults);
+      // Check the frozen state of every target before writing the first HDR file.
+      const incompatible = prepared.flatMap(item => {
+        const reason = 'frame' in item && recipe.hdr && filmExportRefusal(recipe, item.frame.noFilm);
+        return reason ? [{ name: baseName(item.path), outcome: { kind: 'failed' as const, message: reason } }] : [];
+      });
+      if (incompatible.length) {
+        setLog(incompatible);
+        outcomes.push(...incompatible.map(item => item.outcome));
+      } else {
+        const sources = new Set(paths);
+        for (const item of prepared) {
+          if ('frame' in item && item.frame.pair) {
+            for (const hole of [item.frame.pair.left, item.frame.pair.right]) if (hole) sources.add(hole.path);
+          }
+        }
+        const protectedSources = [...sources];
+        const nextSuffix = new Map<string, number>();
+        for (const item of prepared) {
+          if (stop.current) break;
+          const outcome: ExportOutcome = 'error' in item ? { kind: 'failed', message: item.error }
+            : await exportFrame(recipe, item.frame, state.catalog, methods, {
+              protectedSources, nextSuffix, fallbackDate,
+              tiffOptions: state.hello?.tiff_options,
+              frameOptions: state.hello?.frame_options,
+              cancelled: () => stop.current, active: (job) => { active.current = job; },
+            });
+          platform().log(outcome.kind === 'failed' ? 'error' : 'info', `export ${baseName(item.path)}: ${JSON.stringify(outcome)}`);
+          setLog((l) => [...l, { name: baseName(item.path), outcome }]);
+          outcomes.push(outcome);
+          if (outcome.kind === 'cancelled') break;
+          setProgress({ done: ++done, total: paths.length, fraction: 0, stage: null });
+        }
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       platform().log('error', `export batch: ${message}`);
       setLog((l) => [...l, { name: tz('Batch', '批量导出'), outcome: { kind: 'failed', message } }]);
-      outcomes.push({ kind: 'failed', message });
+      // A batch-level error has no per-file outcome. Its message remains in the summary.
     } finally {
       unsubscribe();
       active.current = null;
@@ -305,7 +349,8 @@ export function ExportPage() {
       // stopped: the bar rests on the frames that were processed.
       setProgress((p) => p && { ...p, fraction: 0, stage: null, ...(stop.current ? { stopped: true } : {}) });
     }
-    if (!stop.current) await reportFinished(outcomes).catch((e) => platform().log('error', `export report: ${String(e)}`));
+    setResult(resultText(outcomes,paths.length,stop.current));
+    setPulse(true);
   };
 
   const cancel = () => {
@@ -319,10 +364,10 @@ export function ExportPage() {
       <div className="topbar">
         <span style={{ fontWeight: 700, fontSize: 'var(--fs-rail-title)' }}>{t('helpExport')}</span>
         <span className="bar-status" data-testid="export-status">
-          {progress ? progressText(progress) : ''}
+          {progress && batch ? progressText(progress) : ''}
         </span>
         <span className="pill-menu" style={{ marginRight: 12 }}>
-          {tz(`${frames.length} image${frames.length === 1 ? '' : 's'}`, `${frames.length} 张`)}
+          {tf("{{n0}} image{{n1}}", "{{n0}} 张", { n0: frames.length, n1: frames.length === 1 ? '' : 's' })}
         </span>
         {batch ? (
           <button className="btn" onClick={cancel}>
@@ -333,21 +378,22 @@ export function ExportPage() {
             <button className="btn" onClick={() => setPages({ exportOpen: false })} style={{ marginRight: 8 }}>
               {tz('Close', '关闭')}
             </button>
-            <button className="btn primary" disabled={!frames.length || !supported} onClick={() => void run()} data-testid="export-run">
+            <button className="btn primary" disabled={!frames.length || !supported || !recipesReady || savingRecipe} onClick={() => void run()} data-testid="export-run">
               {tz('Export', '导出')}
             </button>
           </>
         )}
       </div>
-      {progress && (
+      {progress && batch && (
         <div className="export-progress" role="progressbar" aria-label={tz('Export progress', '导出进度')}
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent(progress)} data-testid="export-progress">
           <div className="export-progress-fill" style={{ width: `${progressPercent(progress)}%` }} />
         </div>
       )}
+      {recipeError && <p role="alert" className="caption">{recipeError}</p>}
       <div className="export-body">
         <aside className="rail left" style={{ pointerEvents: batch ? 'none' : undefined }}>
-          <div className="rail-scroll">
+          <div className="rail-scroll" inert={!recipesReady}><SectionList scope="export">
             <Section
               id="exp-recipes"
               title={tz('Export Formula', '导出配方')}
@@ -452,11 +498,12 @@ export function ExportPage() {
                   value={r.format}
                   options={[
                     { value: 'jpeg', label: 'JPEG' },
+                    { value: 'heif', label: 'HEIF', disabled: !hello?.hdr_formats?.includes('heif') },
                     { value: 'png', label: 'PNG' },
                     { value: 'tiff', label: 'TIFF' },
                     { value: 'di', label: tz('Digital Intermediate', '数字中间片'), disabled: !sessionStore.getState().gate.digitalIntermediate },
                   ]}
-                  onChange={(v) => edit({ format: v, bitDepth: v === 'jpeg' || v === 'png' ? 8 : r.bitDepth })}
+                  onChange={(v) => edit({ format: v, bitDepth: v === 'jpeg' || v === 'png' || v === 'heif' ? 8 : r.bitDepth, hdr: (v==='jpeg'||v==='heif')&&r.hdr, ...((v==='heif'||r.hdr)&&!['sRGB','display-p3'].includes(r.colorSpace)?{colorSpace:'display-p3' as const}:{}) })}
                 />
                 <PillMenu
                   value={r.bitDepth}
@@ -474,10 +521,14 @@ export function ExportPage() {
                 value={r.colorSpace}
                 fill
                 disabled={r.format === 'di'}
-                options={EXPORT_SPACES}
+                options={r.hdr || r.format==='heif' ? EXPORT_SPACES.filter(x=>x.value==='sRGB'||x.value==='display-p3') : EXPORT_SPACES}
                 onChange={(v) => edit({ colorSpace: v })}
               />
-              <ScrubSlider label={tz('Quality', '质量')} value={r.quality} range={[10, 100]} zero={92} snap={5} format={(v) => v.toFixed(0)} disabled={r.format !== 'jpeg'} onChange={(v) => edit({ quality: Math.round(v) })} />
+              <ScrubSlider label={tz('Quality', '质量')} value={r.quality} range={[10, 100]} zero={92} snap={5} format={(v) => v.toFixed(0)} disabled={r.format !== 'jpeg' && r.format !== 'heif'} onChange={(v) => edit({ quality: Math.round(v) })} />
+              {(r.format==='jpeg'||r.format==='heif') && <>
+                <Checkbox label={tl("HDR 增益图")} on={!!r.hdr} disabled={!r.hdr && (!hello?.hdr_formats?.includes(r.format) || proofNoFilm)} onChange={hdr=>edit({hdr,...(hdr&&!['sRGB','display-p3'].includes(r.colorSpace)?{colorSpace:'display-p3' as const}:{})})}/>
+                {r.hdr&&<><ScrubSlider label={tl("HDR 峰值倍率")} value={r.hdrHeadroom??4} range={[1.1,16]} zero={4} snap={.1} format={v=>`${v.toFixed(1)}×`} onChange={v=>edit({hdrHeadroom:v})}/><div className="caption">{tl("软打样显示 SDR 基础图。兼容查看器可读取 ISO 增益图；与旧 EDR 互斥。")}</div></>}
+              </>}
               {(r.format === 'tiff' || r.format === 'di') && <>
                 <PillMenu label={tz('Compression', '压缩')} value={r.tiffCompression ?? 'none'}
                   options={[{ value: 'none', label: tz('None', '无压缩') }, { value: 'lzw', label: tz('LZW (lossless)', 'LZW（无损）'), disabled: !hello?.tiff_options?.includes('lzw') }]}
@@ -487,16 +538,25 @@ export function ExportPage() {
                   onChange={(v) => edit({ embedsPreview: v })} />
               </>}
               <div className="row">
-                <span className="row-label">{tz('Long Edge', '长边')}</span>
-                <Checkbox on={r.longEdge === 0} label={tz('Original size', '原始尺寸')} onChange={(v) => edit({ longEdge: v ? 0 : 3000 })} />
+                <select disabled={r.format === 'di'} aria-label={tz('Output sizing','输出尺寸模式')} value={r.format === 'di' ? 'longEdge' : r.sizeMode??'longEdge'} onChange={e=>edit({sizeMode:e.target.value as ExportRecipe['sizeMode'],longEdge:e.target.value==='megapixels'?12:3000})}>
+                  <option value="longEdge">{tz('Long edge','长边')}</option><option value="shortEdge">{tz('Short edge','短边')}</option><option value="megapixels">{tz('Megapixels','百万像素')}</option>
+                </select>
+                <Checkbox disabled={r.format === 'di'} on={r.format === 'di' || r.longEdge === 0} label={tz('Original size', '原始尺寸')} onChange={(v) => edit({ longEdge: v ? 0 : r.sizeMode==='megapixels'?12:3000 })} />
                 <span className="caption">{tz('Original', '原始')}</span>
-                {r.longEdge > 0 && <NumberField value={r.longEdge} decimals={0} onCommit={(v) => edit({ longEdge: Math.max(16, Math.round(v)) })} />}
+                {r.format !== 'di' && r.longEdge > 0 && <><ParameterReset label={tz('Output size','输出尺寸')} onReset={()=>edit({longEdge:0})}/><NumberField label={tz('Output size','输出尺寸')} value={r.longEdge} decimals={r.sizeMode==='megapixels'?1:0} onCommit={(v) => edit({ longEdge: r.sizeMode==='megapixels'?Math.min(256,Math.max(.1,v)):Math.min(65536,Math.max(16,Math.round(v))) })} /></>}
+                <button className="btn" disabled={r.format === 'di'} onClick={()=>edit({sizeMode:'megapixels',longEdge:12})}>12 MP</button>
                 <span className="caption num">{size ? `${size.width} × ${size.height}` : ''}</span>
               </div>
+              {estimated&&<p className="caption">{tz('Estimated per file','每张估算')} {estimated} MiB · {r.format === 'di' ? tz('Two shared view LUTs add about 14.1 MiB per output folder.', '每个输出目录另需约 14.1 MiB 存放两份共享 LUT。') : tz('Varies with image content','实际体积取决于画面内容')}</p>}
             </Section>
-            <Section id="exp-summary" title={tz('Summary', '摘要')}>
+
+          </SectionList></div>
+          <div className={'export-summary-dock'+(pulse?' pulse':'')} onAnimationEnd={e => {
+            if (e.target === e.currentTarget) setPulse(false);
+          }}>
+            <Section id="exp-summary" title={tz('Summary', '摘要')} trailing={result && <span role="status" data-testid="export-result" title={result}>{result}</span>}>
               {!spaceSupported && <div className="caption">{tz('Update the engine to export this colour space.', '请更新引擎以导出此色彩空间。')}</div>}
-              {bypassRefusal && <div className="caption">{bypassRefusal}</div>}
+              {(selectedTargetRefusal || codecRefusal) && <div className="caption">{selectedTargetRefusal || codecRefusal}</div>}
               <div className="caption">
                 {r.format === 'di'
                   ? tz('Cineon log, 16-bit, untagged. Includes crop and rotation; Post-Dev is excluded. A view preview and both view LUTs accompany the file.', 'Cineon 对数、16 位、不嵌入 ICC。保留裁剪和旋转，不包含显影后调整；文件附带视图预览和两个显示 LUT。')
@@ -508,7 +568,7 @@ export function ExportPage() {
               </div>
               {log.map((l, i) => (
                 <div key={i} className="caption mono" style={{ color: l.outcome.kind === 'failed' ? 'var(--hist-r)' : undefined }}>
-                  {l.name}: {l.outcome.kind === 'written' ? `→ ${l.outcome.path}` : l.outcome.kind === 'skipped' ? tz(`skipped (${l.outcome.path} exists)`, `已跳过（${l.outcome.path} 已存在）`) : l.outcome.kind === 'cancelled' ? tz('cancelled', '已取消') : hostMessage(l.outcome.message)}
+                  {l.name}: {l.outcome.kind === 'written' ? `→ ${l.outcome.path}` : l.outcome.kind === 'skipped' ? tf("skipped ({{n0}} exists)", "已跳过（{{n0}} 已存在）", { n0: l.outcome.path }) : l.outcome.kind === 'cancelled' ? tz('cancelled', '已取消') : hostMessage(l.outcome.message)}
                 </div>
               ))}
               {log.some((l) => l.outcome.kind === 'written') && (
@@ -526,9 +586,21 @@ export function ExportPage() {
           </div>
         </aside>
         <main className="export-proof" style={{ flexDirection: 'column' }}>
-          <canvas ref={proof} data-testid="export-proof" style={{ display: proofImage ? undefined : 'none' }} />
+          <div className="row" style={{width:'100%',flexShrink:0,justifyContent:'center'}}>
+            <button className="btn" aria-pressed={viewMode==='viewer'} onClick={()=>setViewMode('viewer')}>{tz('Viewer','查看器')}</button>
+            <button className="btn" aria-pressed={viewMode==='grid'} onClick={()=>setViewMode('grid')}>{tz('Grid','网格')}</button>
+            <button className="btn" aria-label={tz('Previous','上一张')} disabled={batch||frames.indexOf(selection??'')<=0} onClick={()=>void select(frames[frames.indexOf(selection??'')-1]!)}>←</button>
+            <span className="caption">{selection?baseName(selection):''}</span>
+            <button className="btn" aria-label={tz('Next','下一张')} disabled={batch||frames.indexOf(selection??'')>=frames.length-1} onClick={()=>void select(frames[frames.indexOf(selection??'')+1]!)}>→</button>
+          </div>
+          {viewMode==='grid'&&<div data-testid="export-grid" style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(170px,1fr))',gap:12,width:'100%',overflow:'auto'}}>
+            {frames.map(p=><button key={p} className={'export-cell'+(p===selection?' open':'')} disabled={batch} aria-pressed={p===selection} onClick={()=>void select(p)} onDoubleClick={()=>setViewMode('viewer')}>
+              <Thumb path={p} geometry={p===selection?geometry:saved[p]??GEOMETRY_DEFAULT} height={160}/><span>{baseName(p)}</span>
+            </button>)}
+          </div>}
+          <canvas ref={proof} data-testid="export-proof" style={{ display: proofImage&&viewMode==='viewer' ? undefined : 'none' }} />
           {proofMessage && <div className="caption" role="status">{proofMessage}</div>}
-          {proofImage && <div className="caption" data-testid="proof-stats">
+          {viewMode==='viewer' && proofImage && <div className="caption" data-testid="proof-stats">
             {tz('Export proof', '导出软打样')} · {proofImage.proof.file_width} × {proofImage.proof.file_height} · {proofImage.proof.color_space} · {proofImage.proof.bit_depth} bit<br />
             {proofImage.proof.encoding === 'cineon'
               ? tz('Cineon shown through the supplied DI view LUT; the file retains its untagged log codes.', '使用配套 DI 视图 LUT 显示；文件保留未标记色彩空间的对数码值。')
@@ -538,11 +610,11 @@ export function ExportPage() {
         </main>
         <aside className="export-strip">
           {frames.map((p) => (
-            <div key={p} className={'export-cell' + (p === selection ? ' open' : '')}>
+            <button key={p} className={'export-cell' + (p === selection ? ' open' : '')} disabled={batch} aria-pressed={p===selection} onClick={()=>void select(p)}>
               {/* The whole photograph, turned, the crop under a mask — as the filmstrip (§7.7). */}
               <Thumb path={p} geometry={p === selection ? geometry : (saved[p] ?? GEOMETRY_DEFAULT)} height={120} />
               <span>{baseName(p)}</span>
-            </div>
+            </button>
           ))}
         </aside>
       </div>

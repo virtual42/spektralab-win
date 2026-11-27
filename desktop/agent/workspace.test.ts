@@ -10,7 +10,7 @@ import type * as FsModule from 'node:fs/promises';
 
 const fake = vi.hoisted(() => ({ call: vi.fn(), result: vi.fn(), request: vi.fn(), ensureDir: vi.fn(), pathExists: vi.fn() }));
 vi.mock('./io', () => ({
-  FileService: class { call = fake.call; }, NativeHost: class { result = fake.result; request = fake.request; },
+  FileService: class { call = fake.call; }, NativeHost: class { static async open(){return new this()} result = fake.result; request = fake.request; },
   absolute: (p: string) => p, here: 'D:/agent',
 }));
 vi.mock('node:fs/promises', async (original) => ({

@@ -9,7 +9,7 @@ describe('photograph routing across picker, directory scan and native decoder', 
   it('keeps the desktop accepted extensions and native RAW routing in sync', () => {
     const listed = [...rust.match(/pub const IMAGE_EXTENSIONS[^=]*=\s*&\[([\s\S]*?)\];/)![1]!.matchAll(/"([a-z0-9]+)"/g)].map((m) => m[1]);
     const routed = [...cpp.match(/raw_exts\[\]\s*=\s*\{([\s\S]*?)\};/)![1]!.matchAll(/"\.([a-z0-9]+)"/g)].map((m) => m[1]);
-    expect(listed.sort()).toEqual([...RAW_EXTENSIONS, ...RASTER_EXTENSIONS].sort());
+    expect(listed.sort()).toEqual([...RAW_EXTENSIONS, ...RASTER_EXTENSIONS, 'spkvariant'].sort());
     expect(routed.sort()).toEqual([...RAW_EXTENSIONS].sort());
   });
   it.each(['IIQ', '3FR', 'FFF', 'GPR', 'MEF', 'ARI', 'BAY', 'K25'])('includes %s in the picker and sends restored decode settings on the first open', (ext) => {

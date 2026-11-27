@@ -1,5 +1,6 @@
 #include "white_balance.hpp"
 #include "io/raw_decoder.hpp"
+#include "io/raw_calibration.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,27 +32,7 @@ constexpr Ruvt kTable[31] = {
 };
 constexpr double kTintScale = -3000.0;
 
-bool invert3(const double m[9], double out[9]) {
-    const double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
-    const double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-    if (!std::isfinite(det) || std::fabs(det) < 1e-12) return false;
-    const double r[9] = {(e * i - f * h), (c * h - b * i), (b * f - c * e),
-                         (f * g - d * i), (a * i - c * g), (c * d - a * f),
-                         (d * h - e * g), (b * g - a * h), (a * e - b * d)};
-    for (int k = 0; k < 9; ++k) out[k] = r[k] / det;
-    return true;
-}
-
-bool camera_matrix(const LibRaw& raw, double m[9]) {
-    if (raw.imgdata.idata.colors != 3) return false;
-    double sum = 0;
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c) {
-            m[r * 3 + c] = raw.imgdata.color.cam_xyz[r][c];
-            sum += std::fabs(m[r * 3 + c]);
-        }
-    return sum > 0 && std::isfinite(sum);
-}
+using spk::io::invert3;
 
 }  // namespace
 
@@ -110,7 +91,7 @@ void xy_to_temperature_tint(double x, double y, double& temperature, double& tin
 
 bool neutral_temperature_tint(const spk::io::RawMetadata& metadata,
                               const std::array<double, 3>& rgb,
-                              double& temperature, double& tint, std::string& error) {
+                              NeutralWhiteBalance& pick, std::string& error) {
     double output[9], camera[9], inv_output[9], inv_camera[9];
     for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) {
         output[r * 3 + c] = metadata.camera_to_output[r * 4 + c];
@@ -134,19 +115,37 @@ bool neutral_temperature_tint(const spk::io::RawMetadata& metadata,
     double xyz[3];
     for (int r = 0; r < 3; ++r)
         xyz[r] = inv_camera[r * 3] * neutral[0] + inv_camera[r * 3 + 1] * neutral[1] + inv_camera[r * 3 + 2] * neutral[2];
+    for (double channel : xyz) {
+        if (!std::isfinite(channel) || channel <= 0) {
+            error = "neutral pick: invalid neutral chromaticity"; return false;
+        }
+    }
     const double total = xyz[0] + xyz[1] + xyz[2];
-    if (!(total > 0) || xyz[1] <= 0) { error = "neutral pick: invalid neutral chromaticity"; return false; }
     double t, g;
     xy_to_temperature_tint(xyz[0] / total, xyz[1] / total, t, g);
-    if (!std::isfinite(t) || !std::isfinite(g) || t < 2000 || t > 50000 || g < -150 || g > 150) {
-        error = "neutral pick: selected colour is outside the supported RAW white-balance range"; return false;
+    if (!std::isfinite(t) || !std::isfinite(g)) {
+        error = "neutral pick: invalid neutral chromaticity"; return false;
     }
-    temperature = t; tint = g; return true;
+    // Use the same control limits as re-decode. A valid neutral under very
+    // warm light can lie past the end of the Kelvin slider.
+    const double kelvin = std::clamp(t, 2000., 50000.);
+    const double tint = std::clamp(g, -150., 150.);
+    double x, y;
+    temperature_tint_to_xy(kelvin, tint, x, y);
+    const double white[3] = {x / y, 1., (1. - x - y) / y};
+    for (int r = 0; r < 3; ++r) {
+        const double response = camera[r*3]*white[0] + camera[r*3+1] + camera[r*3+2]*white[2];
+        if (!(response > 0) || !std::isfinite(response)) {
+            error = "neutral pick: this patch cannot be neutralised with this camera calibration"; return false;
+        }
+    }
+    pick = {kelvin, tint, std::abs(t-kelvin) > .5 || std::abs(g-tint) > .05};
+    return true;
 }
 
 bool as_shot_temperature_tint(const LibRaw& raw, double& temperature, double& tint) {
     double m[9], inv[9];
-    if (!camera_matrix(raw, m) || !invert3(m, inv)) return false;
+    if (!spk::io::camera_matrix(raw.imgdata.idata, raw.imgdata.color, m) || !invert3(m, inv)) return false;
     const float* mul = raw.imgdata.color.cam_mul;
     if (!(mul[0] > 0 && mul[1] > 0 && mul[2] > 0)) return false;
     const double neutral[3] = {1.0 / mul[0], 1.0 / mul[1], 1.0 / mul[2]};
@@ -161,7 +160,7 @@ bool as_shot_temperature_tint(const LibRaw& raw, double& temperature, double& ti
 bool multipliers_for(const LibRaw& raw, double temperature, double tint, std::array<float, 4>& mul,
                      std::string& error) {
     double m[9];
-    if (!camera_matrix(raw, m)) {
+    if (!spk::io::camera_matrix(raw.imgdata.idata, raw.imgdata.color, m)) {
         error = "this camera has no three-colour XYZ matrix in LibRaw; white balance cannot be set";
         return false;
     }

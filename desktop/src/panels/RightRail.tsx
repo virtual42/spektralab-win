@@ -1,14 +1,24 @@
+import { wbTrack } from '../controls/wbTrack';
+import { tf } from '../i18n';
 // RightRail.tsx — "Parameters" (`Panels/RightPanel.swift`):
 //   Pre-Dev:  Latitude · Input / Camera · Film Format · Scene Placement
 //   Post-Dev: White Balance · Exposure · Curve · Color Balance (Layer 2)
 
-import { useRef, useState } from 'react';
-import { Checkbox, NumberField, PillMenu, ScrubSlider, Section, SegmentedSwitch, ToggleRow, signed } from '../controls/controls';
+import { Activity, type ReactNode, useEffect, useState } from 'react';
+import { restoreMaskStage } from '../state/maskTools';
+import { RailPanel, RailTabs } from '../controls/RailTabs';
+import { FinalCropSection } from './FinalCrop';
+import { NegativeCropSection } from './NegativeCrop';
+import { PairSection } from './PairSection';
+import { cancelColourTarget } from '../state/colourTarget';
+import { Checkbox, NumberField, ParameterReset, PillMenu, ScrubSlider, Section, SectionList, SegmentedSwitch, ToggleRow, signed } from '../controls/controls';
 import { isChinese, t, tz } from '../i18n';
 import { hostMessage } from '../host/messages';
-import { type CameraMetering, cameraMeteringPreset, cameraParams, cameraExposureBaseline, cameraExposureTotal, cameraExposureIsAsShot, applyCameraExposureAsShot, setCameraMetering, setCameraExposureTotal, resetCameraExposure, pairFocus, shownAdjustments, shownDecode as selectedDecode, updatePair, canPickNeutral, currentPlacementWindow, hostRedecodes, placeScene, placementReady, resetScenePlacement, setAdjustments, setDecode, setFilmFrame, setFilmSide, setParams, setSideLengthMM, startNeutralPick, useSession } from '../state/session';
-import { settingsStore, useSettings } from '../state/settings';
+import { type CameraMetering, cameraMeteringPreset, cameraParams, cameraExposureBaseline, cameraExposureTotal, cameraExposureIsAsShot, applyCameraExposureAsShot, setCameraMetering, setCameraExposureTotal, resetCameraExposure, pairFocus, shownAdjustments, shownDecode as selectedDecode, updatePair, canPickPrintNeutral, startPrintNeutralPick, canPickNeutral, currentPlacementWindow, hostRedecodes, placeScene, placementReady, resetScenePlacement, setAdjustments, setDecode, setFilmFrame, setFilmSide, setParams, setSideLengthMM, startNeutralPick, sessionStore, setTool, useSession } from '../state/session';
+import { settingsStore, useSettings, type Settings } from '../state/settings';
 import {
+  aeMethodOf,
+  FILM_PARAMS_DEFAULT,
   EFFECTS_DEFAULT,
   EFFECT_RANGES,
   FILM_FRAMES,
@@ -17,7 +27,15 @@ import {
   SIDE_UNIT_PER_MM,
   type SideUnit,
 } from '@shared/params';
-import { type ColorZone, type CurveChannel, CURVE_CHANNELS, isNeutral } from '@shared/adjustments';
+import { type CurveChannel, CURVE_CHANNELS, CURVES_IDENTITY, PARAMETRIC_DEFAULT, PARAMETRIC_IDENTITY, PARAMETRIC_REGIONS, PARAMETRIC_SPLITS, setParametricSplit, isNeutral } from '@shared/adjustments';
+import { LensProfilesSection } from './LensProfiles';
+import { HDRSection } from './HDR';
+import { LocalMasksSection } from './LocalMasks';
+import { WatermarksSection } from './Watermarks';
+import { SceneCurveSection } from './SceneCurve';
+import { DiffusionSection } from './Diffusion';
+import {PhotoTools,CaptureTools,Vectorscope} from './PhotoTools';
+import { HSLSection, ChannelMixerSection, MonochromeMixer } from './AdvancedColour';
 import {
   type AsShot,
   TEMPERATURE_RANGE,
@@ -37,38 +55,82 @@ import { unsupportedReason } from './gate';
 import { type LatitudeReply, type PlacementSide, placementMessage } from '@shared/latitude';
 import { edgeEffective, edgeFormat } from '@shared/filmEdge';
 
+import { PhotoInformation } from './PhotoInformation';
+
+function StageScroll({active, children}: {active:boolean; children:ReactNode}) {
+  return <Activity mode={active ? 'visible' : 'hidden'}><div className="rail-scroll">{children}</div></Activity>;
+}
+
 export function RightRail() {
-  const tab = useSettings((s) => s.parametersTab);
+  const active = useSettings(s => s.rightModule);
+  const tab = useSettings(s => s.parametersTab);
+  const maskTab = useSettings(s => s.maskTab === 'follow' ? s.parametersTab : s.maskTab);
+  const cropStage = useSettings(s => s.cropStage);
+  const pair = useSession(s => !!s.pair);
   const edited = useSession((s) => shownAdjustments(s).enabled && !isNeutral(shownAdjustments(s)));
+  const stageOptions = [
+    {value:'preDev' as const,label:t('tabPreDev')},
+    {value:'postDev' as const,label:t('tabPostDev'),marked:active==='adjust' && edited,markHelp:tz('The grade is not neutral.', '调色不是中性的。')},
+  ];
+  const stage = active === 'adjust' ? tab : active === 'masks' ? maskTab : cropStage;
+  useEffect(() => cancelColourTarget, [active,stage]);
+  const finishTool = () => {
+    const s = sessionStore.getState();
+    if (s.tool !== 'select' || s.pairPlacing) setTool('select');
+  };
+  const selectModule = (next: Settings['rightModule']) => {
+    if (next === active) return;
+    finishTool();
+    settingsStore.getState().set('rightModule',next);
+    if (next === 'masks' && settingsStore.getState().maskTab === 'follow') settingsStore.getState().set('maskTab',tab);
+    if (next === 'crop' && !pair && sessionStore.getState().selection) setTool('crop',cropStage);
+  };
   return (
     <aside className="rail right" data-testid="right-rail">
-      <div className="rail-header">{t('railParameters')}</div>
-      <SegmentedSwitch
-        value={tab}
-        onChange={(v) => settingsStore.getState().set('parametersTab', v)}
-        options={[
-          { value: 'preDev', label: t('tabPreDev') },
-          { value: 'postDev', label: t('tabPostDev'), marked: edited, markHelp: tz('The grade is not neutral.', '调色不是中性的。') },
-        ]}
-      />
-      <div className="hairline" />
-      <div className="rail-scroll">
-        {tab === 'preDev' ? (
-          <>
-            <LatitudeSection />
-            <CameraSection />
-            <FilmFormatSection />
-            <ScenePlacementSection />
-          </>
-        ) : (
-          <>
-            <WhiteBalanceSection />
-            <ExposureSection />
-            <CurveSection />
-            <ColorBalanceSection />
-          </>
-        )}
-      </div>
+      <RailTabs label={t('railParameters')} value={active} onChange={selectModule} options={[
+        {value:'adjust',label:tz('Adjust','调整')}, {value:'crop',label:tz('Crop','裁剪')}, {value:'masks',label:tz('Masks','蒙版')}, {value:'info',label:tz('Photo info','图片信息')},
+      ]}/>
+      <RailPanel name="adjust" active={active==='adjust'}>
+        <SegmentedSwitch label={tz('Adjust','调整')} value={tab} options={stageOptions} onChange={v => {
+          if (v !== tab) { finishTool(); settingsStore.getState().set('parametersTab',v); }
+        }}/>
+        <StageScroll active={tab === 'preDev'}>
+          <SectionList scope="pre">
+            <LatitudeSection key="latitude"/><CameraSection key="camera"/><FilmFormatSection key="filmFormat"/>
+            <DiffusionSection key="diffusion"/><LensProfilesSection key="lens-profiles"/><CaptureTools key="camera-calibration"/>
+            <Section id="sceneAdvanced" initiallyCollapsed title={tz('Advanced · Scene placement and exposure curve','高级 · 场景放置与曝光曲线')}>
+              <SectionList scope="sceneAdvanced"><ScenePlacementSection key="scenePlacement"/><SceneCurveSection key="sceneCurve"/></SectionList>
+            </Section>
+          </SectionList>
+        </StageScroll>
+        <StageScroll active={tab === 'postDev'}>
+          <SectionList scope="post"><PhotoTools key="photo-finish" panels={{
+            tone:<ExposureSection/>, color:<SectionList scope="post-color"><WhiteBalanceSection key="wb2"/><HSLSection key="hsl"/><ChannelMixerSection key="channelMixer"/><MonochromeMixer key="monochromeMixer"/></SectionList>, curve:<CurveSection/>,
+          }}/>
+          <Vectorscope key="vectorscope"/><HDRSection key="hdr-view"/><WatermarksSection key="watermarks"/></SectionList>
+        </StageScroll>
+      </RailPanel>
+      <RailPanel name="info" active={active==='info'}>{active==='info'&&<PhotoInformation/>}</RailPanel>
+      <RailPanel name="crop" active={active==='crop'}>
+        {pair ? <div className="rail-scroll"><PairSection/></div> : <>
+          <SegmentedSwitch label={tz('Crop','裁剪')} value={cropStage} options={[
+            {value:'negative',label:tz('Negative framing','底片取景')}, {value:'print',label:tz('Print crop','成片裁剪')},
+          ]} onChange={v => {
+            if (v === cropStage) return;
+            if (sessionStore.getState().selection) setTool('crop',v);
+            else settingsStore.getState().set('cropStage',v);
+          }}/>
+          <StageScroll active={cropStage==='negative'}><NegativeCropSection/></StageScroll>
+          <StageScroll active={cropStage==='print'}><FinalCropSection/></StageScroll>
+        </>}
+      </RailPanel>
+      <RailPanel name="masks" active={active==='masks'}>
+        <SegmentedSwitch label={tz('Masks','蒙版')} value={maskTab} options={stageOptions} onChange={v => {
+          if (v !== maskTab) { finishTool(); restoreMaskStage(v==='preDev'?'scene':'finished'); settingsStore.getState().set('maskTab',v); }
+        }}/>
+        <StageScroll active={maskTab==='preDev'}><LocalMasksSection stage="scene"/></StageScroll>
+        <StageScroll active={maskTab==='postDev'}><LocalMasksSection stage="finished"/></StageScroll>
+      </RailPanel>
     </aside>
   );
 }
@@ -91,8 +153,8 @@ function LatitudeSection() {
 
 function LatitudePlot({ reply }: { reply: LatitudeReply | null }) {
   const W = 240;
-  const H = 60;
-  if (!reply) return <svg className="plot" viewBox={`0 0 ${W} ${H}`} height={H} />;
+  const H = 96;
+  if (!reply) return <svg className="plot latitude-plot" viewBox="0 0 240 96" aria-hidden="true" />;
   const h = reply.scene.histogram;
   const f = h.placed_fractions ?? h.fractions;
   const peak = Math.max(...f, 1e-9);
@@ -110,7 +172,7 @@ function LatitudePlot({ reply }: { reply: LatitudeReply | null }) {
   const pct = (v: number) => ((v / (total || 1)) * 100).toFixed(1) + ' %';
   return (
     <>
-      <svg className="plot" viewBox={`0 0 ${W} ${H}`} height={H} data-testid="latitude-plot">
+      <svg className="plot latitude-plot" viewBox="0 0 240 96" role="img" aria-label={t('sectionLatitude')} data-testid="latitude-plot">
         <rect x={x(reply.medium.shadow_ev)} y={0} width={x(reply.medium.highlight_ev) - x(reply.medium.shadow_ev)} height={H} fill="var(--latitude-beyond)" />
         {f.map((v, i) => (
           <rect key={i} x={(i / n) * W} y={H - (v / peak) * (H - 4)} width={W / n} height={(v / peak) * (H - 4)} fill="var(--latitude-inside)" />
@@ -131,15 +193,39 @@ function CameraSection() {
   const state = useSession((s) => s);
   const p = cameraParams(state), focus = pairFocus(state), hole = focus ? state.pair?.[focus] : null;
   const vignette = useSession((s) => shownAdjustments(s).vignette.amount);
-  const ae = cameraMeteringPreset(state);
+  const ae = cameraMeteringPreset(state), defaultMeter = aeMethodOf(FILM_PARAMS_DEFAULT);
   const baseline = cameraExposureBaseline(state), total = cameraExposureTotal(state);
   // Keep the track fixed while ordinary values move. Expand only for an
   // existing exposure outside the normal range; the baseline itself moves.
   const span = Math.max(hole ? 5 : 8, Math.ceil(Math.abs(total ?? 0)));
-  const lens = (focus ? state.pairInfo?.[focus]?.metadata : state.metadata)?.lens_correction;
-  const lensReady = lens?.available === true && !!state.hello?.methods?.includes(state.pair ? 'update_pair' : 'redecode') && !state.batchExporting;
+  const metadata = focus ? state.pairInfo?.[focus]?.metadata : state.metadata;
+  const lens = metadata?.lens_correction;
+  const decode = selectedDecode(state);
+  const chosenProfile = decode.lensProfile;
+  const lensAvailable = !!chosenProfile || lens?.available === true;
+  const lensReady = lensAvailable && (!state.pair || !!focus) && !!state.hello?.methods?.includes(state.pair ? 'update_pair' : 'redecode') && !state.batchExporting;
   const lensReason = lens?.reason ? hostMessage(lens.reason) : tz('No matching lens profile is available for this photograph.', '此照片没有匹配的镜头配置文件。');
-  const lensParts = lens ? [lens.distortion && tz('distortion', '畸变'), lens.tca && tz('colour fringing', '横向色差'), lens.vignetting && tz('vignetting', '暗角')].filter(Boolean).join(' · ') : '';
+  const lensSource = chosenProfile?.source === 'lcp' ? tz('Imported LCP', '导入的 LCP')
+    : chosenProfile?.source === 'embedded' ? tz('Embedded in photo', '照片内嵌配置')
+    : chosenProfile ? tz('Photo profile', '照片专用配置') : 'Lensfun';
+  const lensStatus = decode.lensCorrection
+    ? lens?.applied && (!chosenProfile || lens.profile === chosenProfile.name) ? tz('Applied', '已应用') : tz('Not yet applied', '尚未应用')
+    : tz('Off', '未启用');
+  const lensParts = [
+    (chosenProfile || lens?.distortion) && tz('distortion', '畸变'),
+    !chosenProfile && lens?.tca && tz('colour fringing', '横向色差'),
+    !chosenProfile && lens?.vignetting && tz('vignetting', '暗角'),
+  ].filter(Boolean).join(' · ');
+  const lensHelp = chosenProfile ? tz('This photo uses its saved radial distortion calibration.', '此照片使用已保存的径向畸变校准。')
+    : tz('Lensfun matches the RAW camera and lens, then uses calibration for the focal length and aperture.', 'Lensfun 按 RAW 的相机和镜头型号匹配配置，再按拍摄焦距和光圈选用校准数据。');
+  const lensConditions = chosenProfile ? [] : [
+    metadata?.focal_mm && Number(metadata.focal_mm.toFixed(1)) + ' mm',
+    metadata?.aperture && 'f/' + Number(metadata.aperture.toFixed(1)),
+    lens?.vignetting && lens.focus_distance_m && (lens.focus_distance_assumed
+      ? tz('Focus distance estimated at 1000 m', '对焦距离缺失，按 1000 m 估算')
+      : tf('Focus distance {{distance}} m', '对焦距离 {{distance}} m', {distance: Number(lens.focus_distance_m.toFixed(2))})),
+  ].filter(Boolean);
+  const limited = state.limitedNeutral;
   const wb = useWhiteBalance();
   const options: { value: CameraMetering; label: string; disabled?: boolean }[] = [
     { value: 'as_shot', label: hole ? tz('Linear baseline', '线性基准') : t('cameraFilmExposureAsShot') },
@@ -177,7 +263,7 @@ function CameraSection() {
       ]}
     >
       <PillMenu label={tz('Exposure preset', '曝光预设')} value={ae} options={options} fill onChange={(method) => { if (method === 'as_shot') void applyAsShot(true); else void setCameraMetering(method); }} testId="metering" />
-      {hole && focus && <PillMenu label={tz('Exposure scope', '曝光范围')} value={hole.exposureScope}
+      {hole && focus && state.pair?.kind !== 'doubleExposure' && <PillMenu label={tz('Exposure scope', '曝光范围')} value={hole.exposureScope}
         options={[{ value: 'frame', label: tz('Frame', '这一格') }, { value: 'film', label: tz('+ Film', '+ 胶片') }]}
         onChange={(v) => updatePair((p) => ({ ...p, [focus]: { ...p[focus]!, exposureScope: v } }))} />}
       <ScrubSlider
@@ -197,24 +283,28 @@ function CameraSection() {
         reason={tz('Waiting for this photograph’s exposure reading.', '正在获取此照片的测光结果。')}
         snap={1 / 3}
         format={signed(1)}
+        onReset={() => setCameraMetering(defaultMeter)}
+        resetDisabled={ae === defaultMeter && p.exposureCompensationEV === 0 && p.exposureBaselineEV === 0}
         onChange={setCameraExposureTotal}
         testId="film-exposure"
       />
       {p.autoExposure && <div className="caption num" data-testid="automatic-exposure">
-        {baseline === null ? tz('Metering…', '正在测光…') : tz(`Auto ${signed(2)(baseline)} EV · slider shows total`, `自动补偿 ${signed(2)(baseline)} EV · 滑条显示总曝光`)}
+        {baseline === null ? tz('Metering…', '正在测光…') : tf("Auto {{n0}} EV · slider shows total", "自动补偿 {{n0}} EV · 滑条显示总曝光", { n0: signed(2)(baseline) })}
       </div>}
       <ScrubSlider
         label={t('cameraTemperature')}
         sublabel={<AsShotLine on={wb.boxes.temp} enabled={!!wb.asShot && !wb.reason} onChange={(v) => setDecode((d) => applyBoxes(d, wb.asShot, { temp: v }))} />}
         value={wb.shown.temperature}
-        range={TEMPERATURE_RANGE}
+        range={[TEMPERATURE_RANGE[0], Math.max(TEMPERATURE_RANGE[1], wb.shown.temperature)]}
         zero={wb.asShot?.temperature ?? 5500}
+        onReset={wb.asShot ? () => setDecode(d => applyBoxes(d, wb.asShot, { temp: true })) : undefined}
+        resetDisabled={wb.asShot ? wb.mode === 'As Shot' || (wb.boxes.temp && !wb.boxes.tint) : undefined}
         snap={100}
-        format={(v) => v.toFixed(0)}
+        format={(v) => v.toFixed(0)+' K'}
         onChange={(v) => setDecode((d) => withTemperature(d, wb.asShot, v))}
         disabled={!!wb.reason}
         reason={wb.reason ?? undefined}
-        gradient="linear-gradient(90deg,#005982,#8FA83C,#FFF100)"
+        {...wbTrack('temperature')}
         testId="wb-temperature"
       />
       <ScrubSlider
@@ -223,20 +313,26 @@ function CameraSection() {
         value={wb.shown.tint}
         range={TINT_RANGE}
         zero={wb.asShot?.tint ?? 0}
+        onReset={wb.asShot ? () => setDecode(d => applyBoxes(d, wb.asShot, { tint: true })) : undefined}
+        resetDisabled={wb.asShot ? wb.mode === 'As Shot' || (wb.boxes.tint && !wb.boxes.temp) : undefined}
         snap={5}
         format={signed(1)}
         onChange={(v) => setDecode((d) => withTint(d, wb.asShot, v))}
         disabled={!!wb.reason}
         reason={wb.reason ?? undefined}
-        gradient="linear-gradient(90deg,#00A93A,#8AA45E,#E4007F)"
+        {...wbTrack('tint')}
         testId="wb-tint"
       />
       <button className="pill" disabled={!pickerReady} onClick={startNeutralPick} aria-pressed={tool === 'neutral'} data-testid="pick-neutral">
-        {tool === 'neutral' ? tz('Cancel neutral picker', '取消中性灰取样') : tz('Pick neutral white balance', '吸取中性灰白平衡')}
+        {tool === 'neutral' ? tz('Cancel neutral picker', '取消中性灰取样') : tz('Pick neutral white balance', '吸取输入白平衡')}
       </button>
+      {limited && focus === limited.side && decode.whiteBalance === 'Custom' && decode.temperature === limited.temperature && decode.tint === limited.tint &&
+        <p className="caption" role="status">{tz('The sample reached a white balance limit. Pick another neutral patch for a closer match.', '取样已达到白平衡调节边界。可另选一处中性灰以获得更准确的校正。')}</p>}
       <ScrubSlider label={t('cameraVignetting')} value={vignette} range={[-100, 100]} snap={5} format={signed(0)} onChange={(v) => setAdjustments((a) => ({ ...a, vignette: { ...a.vignette, amount: v } }))} />
-      <ToggleRow label={t('cameraLensCorrection')} on={selectedDecode(state).lensCorrection} onChange={(v) => setDecode((d) => ({ ...d, lensCorrection: v }))} disabled={!lensReady} reason={!lensReady ? lensReason : undefined} testId="lens-correction" />
-      <p className="caption" data-testid="lens-profile">{lensReady ? `${lens?.profile ?? ''}${lensParts ? ` · ${lensParts}` : ''}` : lensReason}</p>
+      <ToggleRow label={t('cameraLensCorrection')} on={decode.lensCorrection} onChange={(v) => setDecode((d) => ({ ...d, lensCorrection: v }))} disabled={!lensReady} reason={!lensReady ? lensReason : undefined} testId="lens-correction" />
+      <p className="caption" data-testid="lens-profile" title={lensAvailable ? [lensHelp, ...lensConditions].join(' · ') : undefined}>
+        {lensAvailable ? [lensStatus, lensSource, chosenProfile?.name ?? lens?.profile, lensParts].filter(Boolean).join(' · ') : lensReason}
+      </p>
     </Section>
   );
 }
@@ -281,11 +377,9 @@ function FilmFormatSection() {
   const unit = useSettings((s) => s.sideUnit);
   const decouple = useSettings((s) => s.decoupleEffects);
   const isCustom = p.filmFrame === FILM_FRAME_CUSTOM.id;
+  const defaultSideMM = FILM_FRAME_CUSTOM[p.filmSide];
   const heldFrame = edgeEffective(p.filmEdge, gate) ? edgeFormat(p.filmEdge.format) : undefined;
-  const heldReason = heldFrame ? tz(
-    `Set by Film Edge: ${heldFrame.label} (${heldFrame.long} × ${heldFrame.short} mm). Switch Film Edge off to choose a frame here.`,
-    `由片边设定：${heldFrame.label}（${heldFrame.long} × ${heldFrame.short} mm）。关闭片边后可在此选择画幅。`,
-  ) : undefined;
+  const heldReason = heldFrame ? tf("Set by Film Edge: {{n0}} ({{n1}} × {{n2}} mm). Switch Film Edge off to choose a frame here.", "由片边设定：{{n0}}（{{n1}} × {{n2}} mm）。关闭片边后可在此选择画幅。", { n0: heldFrame.label, n1: heldFrame.long, n2: heldFrame.short }) : undefined;
   const lengthDisabled = !!heldFrame || !isCustom;
   const e = p.effects;
   const setE = (patch: Partial<typeof e>) => setParams((q) => ({ ...q, effects: { ...q.effects, ...patch } }));
@@ -337,7 +431,8 @@ function FilmFormatSection() {
         testId="film-format-side"
       />
       <div className={'row' + (lengthDisabled ? ' disabled' : '')} title={heldReason ?? (isCustom ? undefined : t('reasonNonCustomSideLength'))}>
-        <span className="row-label">{t('filmFormatSideLength')}</span>
+        <span className="parameter-label"><ParameterReset label={t('filmFormatSideLength')} disabled={lengthDisabled || p.sideLengthMM === defaultSideMM}
+          onReset={()=>setSideLengthMM(defaultSideMM)}/><span className="row-label">{t('filmFormatSideLength')}</span></span>
         <NumberField
           value={p.sideLengthMM / SIDE_UNIT_PER_MM[unit]}
           decimals={SIDE_UNIT_DECIMALS[unit]}
@@ -421,33 +516,29 @@ function WhiteBalanceSection() {
   const a = useSession(shownAdjustments);
   return (
     <Section id="wb2" title={t('sectionWhiteBalance')} trailing={t('statusRightRailWBScope')} onReset={() => setAdjustments((q) => ({ ...q, temperature: 0, tint: 0 }))} resetHelp={t('helpReset')}>
-      <ScrubSlider label={tz('Temp.', '色温偏移')} value={a.temperature} range={[-100, 100]} snap={5} format={signed(0)} gradient="linear-gradient(90deg,#5d7de8,#bbb,#e8c04e)" onChange={(v) => setAdjustments((q) => ({ ...q, temperature: v }))} />
-      <ScrubSlider label={tz('Tint', '色调偏移')} value={a.tint} range={[-100, 100]} snap={5} format={signed(0)} gradient="linear-gradient(90deg,#62c462,#bbb,#d05bd0)" onChange={(v) => setAdjustments((q) => ({ ...q, tint: v }))} />
+      <button className="btn" disabled={!canPickPrintNeutral()} onClick={startPrintNeutralPick} data-testid="pick-print-neutral">{tz('Pick a neutral patch on the print', '吸取成片中性灰')}</button>
+      <ScrubSlider label={tz('Temp.', '色温偏移')} value={a.temperature} range={[-100, 100]} snap={5} format={signed(0)} {...wbTrack('temperature')} onChange={(v) => setAdjustments((q) => ({ ...q, temperature: v }))} />
+      <ScrubSlider label={tz('Tint', '色调偏移')} value={a.tint} range={[-100, 100]} snap={5} format={signed(0)} {...wbTrack('tint')} onChange={(v) => setAdjustments((q) => ({ ...q, tint: v }))} />
+      {(['saturation','vibrance'] as const).map((key,i)=><ScrubSlider key={key} testId={'adj-'+key} label={i?tz('Vibrance','自然饱和度'):t('exposureSaturation')} value={a[key]} range={[-100,100]} snap={5} format={signed(0)} onChange={v=>setAdjustments(q=>({...q,[key]:v}))}/>)}
     </Section>
   );
 }
 
 function ExposureSection() {
   const a = useSession(shownAdjustments);
-  const row = (label: string, key: 'exposure' | 'contrast' | 'brightness' | 'saturation' | 'highlights' | 'shadows' | 'blackPoint' | 'whitePoint', range: [number, number], digits: number, snap: number) => (
+  const row = (label: string, key: 'exposure' | 'contrast' | 'brightness' | 'saturation' | 'vibrance' | 'highlights' | 'shadows' | 'blackPoint' | 'whitePoint', range: [number, number], digits: number, snap: number) => (
     <ScrubSlider key={key} label={label} value={a[key]} range={range} snap={snap} format={signed(digits)} onChange={(v) => setAdjustments((q) => ({ ...q, [key]: v }))} testId={'adj-' + key} />
   );
   return (
-    <Section
-      id="exposure2"
-      title={t('sectionExposure')}
-      onReset={() => setAdjustments((q) => ({ ...q, exposure: 0, contrast: 0, brightness: 0, saturation: 0, highlights: 0, shadows: 0, blackPoint: 0, whitePoint: 0 }))}
-      resetHelp={t('helpReset')}
-    >
+    <div className="tone-sliders" data-section="exposure2">
       {row(t('clipExposure'), 'exposure', [-3, 3], 2, 1 / 4)}
       {row(t('exposureContrast'), 'contrast', [-50, 50], 0, 5)}
       {row(t('exposureBrightness'), 'brightness', [-50, 50], 0, 5)}
-      {row(t('exposureSaturation'), 'saturation', [-100, 100], 0, 5)}
       {row(t('exposureHighlights'), 'highlights', [-100, 100], 0, 5)}
       {row(t('exposureShadows'), 'shadows', [-100, 100], 0, 5)}
-      {row(t('exposureBlackPoint'), 'blackPoint', [0, 50], 0, 1)}
-      {row(t('exposureWhitePoint'), 'whitePoint', [0, 50], 0, 1)}
-    </Section>
+      {row(t('exposureBlackPoint'), 'blackPoint', [-100, 100], 0, 1)}
+      {row(t('exposureWhitePoint'), 'whitePoint', [-100, 100], 0, 1)}
+    </div>
   );
 }
 
@@ -461,103 +552,33 @@ const CHANNEL_LABEL: Record<CurveChannel, () => string> = {
 
 function CurveSection() {
   const [ch, setCh] = useState<CurveChannel>('rgb');
+  const [mode, setMode] = useState<'point' | 'parametric'>('point');
+  const a = useSession(shownAdjustments);
+  const p = a.curves.parametric?.[ch] ?? PARAMETRIC_DEFAULT;
+  const setP = (next: typeof p) => setAdjustments(q => ({ ...q, curves: { ...q.curves, parametric: { ...(q.curves.parametric ?? PARAMETRIC_IDENTITY), [ch]: next } } }));
   return (
-    <Section
-      id="curve"
-      title={t('sectionCurve')}
-      onReset={() => setAdjustments((q) => ({ ...q, curves: { ...q.curves, [ch]: { points: [[0, 0], [1, 1]] } } }))}
-      resetHelp={t('helpReset')}
-      menu={[{ label: t('helpResetChannels'), onSelect: () => setAdjustments((q) => ({ ...q, curves: { rgb: { points: [[0, 0], [1, 1]] }, luma: { points: [[0, 0], [1, 1]] }, red: { points: [[0, 0], [1, 1]] }, green: { points: [[0, 0], [1, 1]] }, blue: { points: [[0, 0], [1, 1]] } } })) }]}
-    >
-      <div className="row" style={{ gap: 4 }}>
+    <div className="curve-controls" data-section="curve">
+      <div className="section-header curve-channels" role="group" aria-label={tz('Curve channel','曲线通道')}>
         {CURVE_CHANNELS.map((c) => (
           <button key={c} className={'btn' + (c === ch ? ' primary' : '')} style={{ height: 18, padding: '0 8px', fontSize: 'var(--fs-small)' }} onClick={() => setCh(c)}>
             {CHANNEL_LABEL[c]()}
           </button>
         ))}
+        <ParameterReset label={tz('selected curve channel','当前曲线通道')} onReset={()=>setAdjustments(q=>({...q,curves:{...q.curves,[ch]:CURVES_IDENTITY[ch],parametric:{...(q.curves.parametric??PARAMETRIC_IDENTITY),[ch]:PARAMETRIC_DEFAULT}}}))}/>
+
       </div>
-      <CurveEditor channel={ch} />
-    </Section>
-  );
-}
-
-const ZONES: { key: 'master' | 'shadows' | 'midtones' | 'highlights'; label: () => string }[] = [
-  { key: 'master', label: () => tz('Master', '整体') },
-  { key: 'shadows', label: () => t('exposureShadows') },
-  { key: 'midtones', label: () => t('balanceMidtones') },
-  { key: 'highlights', label: () => t('exposureHighlights') },
-];
-
-function ColorBalanceSection() {
-  const cb = useSession((s) => shownAdjustments(s).colorBalance);
-  const [zone, setZone] = useState<(typeof ZONES)[number]['key']>('master');
-  const z = cb[zone];
-  const setZ = (patch: Partial<ColorZone>) => setAdjustments((q) => ({ ...q, colorBalance: { ...q.colorBalance, [zone]: { ...q.colorBalance[zone], ...patch } } }));
-  return (
-    <Section
-      id="colorbalance"
-      title={t('sectionColorBalance')}
-      onReset={() => setAdjustments((q) => ({ ...q, colorBalance: { master: zero, shadows: zero, midtones: zero, highlights: zero } }))}
-      resetHelp={t('helpReset')}
-    >
-      <div className="row" style={{ gap: 4 }}>
-        {ZONES.map((zz) => (
-          <button key={zz.key} className={'btn' + (zz.key === zone ? ' primary' : '')} style={{ height: 18, padding: '0 8px', fontSize: 'var(--fs-small)' }} onClick={() => setZone(zz.key)}>
-            {zz.label()}
-          </button>
-        ))}
-      </div>
-      <HueWheel zone={z} onChange={setZ} />
-      <ScrubSlider label={tz('Hue', '色相')} value={z.hue} range={[0, 360]} snap={15} format={(v) => v.toFixed(0) + '°'} gradient="linear-gradient(90deg,#e8524e,#e8c04e,#62c462,#4ec0e8,#5d7de8,#d05bd0,#e8524e)" onChange={(v) => setZ({ hue: v })} />
-      <ScrubSlider label={t('exposureSaturation')} value={z.saturation} range={[0, 1]} snap={0.05} onChange={(v) => setZ({ saturation: v })} />
-      <ScrubSlider label={tz('Luminance', '亮度')} value={z.luminance} range={[-1, 1]} snap={0.05} format={signed(2)} onChange={(v) => setZ({ luminance: v })} />
-    </Section>
-  );
-}
-const zero: ColorZone = { hue: 0, saturation: 0, luminance: 0 };
-
-/** A small hue/saturation disc: drag to set both (the Mac's ColorWheel, simplified). */
-function HueWheel({ zone, onChange }: { zone: ColorZone; onChange: (z: Partial<ColorZone>) => void }) {
-  const ref = useRef<SVGSVGElement>(null);
-  const R = 46;
-  const set = (e: React.PointerEvent) => {
-    const r = ref.current!.getBoundingClientRect();
-    const dx = e.clientX - (r.left + r.width / 2);
-    const dy = e.clientY - (r.top + r.height / 2);
-    const sat = Math.min(1, Math.hypot(dx, dy) / R);
-    const hue = ((Math.atan2(-dy, dx) * 180) / Math.PI + 360) % 360;
-    onChange({ hue, saturation: sat });
-  };
-  const a = (zone.hue * Math.PI) / 180;
-  return (
-    <div className="row" style={{ justifyContent: 'center' }}>
-      <svg
-        ref={ref}
-        width={R * 2 + 6}
-        height={R * 2 + 6}
-        viewBox={`${-R - 3} ${-R - 3} ${R * 2 + 6} ${R * 2 + 6}`}
-        onPointerDown={(e) => {
-          (e.target as Element).setPointerCapture(e.pointerId);
-          set(e);
-        }}
-        onPointerMove={(e) => e.buttons && set(e)}
-        style={{ cursor: 'crosshair' }}
-      >
-        <defs>
-          <radialGradient id="wheel-fade">
-            <stop offset="0" stopColor="#2d2d2c" stopOpacity="1" />
-            <stop offset="1" stopColor="#2d2d2c" stopOpacity="0" />
-          </radialGradient>
-        </defs>
-        <circle r={R} fill="none" stroke="url(#hue)" />
-        {Array.from({ length: 36 }, (_, i) => {
-          const a0 = (i * 10 * Math.PI) / 180;
-          const a1 = ((i + 1) * 10 * Math.PI) / 180;
-          return <path key={i} d={`M0 0 L${R * Math.cos(a0)} ${-R * Math.sin(a0)} A${R} ${R} 0 0 0 ${R * Math.cos(a1)} ${-R * Math.sin(a1)} Z`} fill={`hsl(${i * 10 + 5} 55% 50%)`} />;
-        })}
-        <circle r={R} fill="url(#wheel-fade)" />
-        <circle cx={zone.saturation * R * Math.cos(a)} cy={-zone.saturation * R * Math.sin(a)} r={4} fill="none" stroke="var(--knob)" strokeWidth={1.5} />
-      </svg>
+      <SegmentedSwitch value={mode} onChange={setMode} options={[
+        { value: 'point', label: tz('Point', '点曲线') }, { value: 'parametric', label: tz('Parametric', '参数曲线') },
+      ]} />
+      <CurveEditor channel={ch} mode={mode} />
+      {mode === 'parametric' && <>
+        {PARAMETRIC_REGIONS.map((k, i) => <ScrubSlider key={k} label={[tz('Shadows', '阴影'), tz('Darks', '暗调'), tz('Lights', '亮调'), tz('Highlights', '高光')][i]!}
+          value={p[k]} range={[-100, 100]} snap={5} format={signed(0)} testId={`parametric-${k}`} onChange={v => setP({ ...p, [k]: v })} />)}
+        {PARAMETRIC_SPLITS.map((k, i) => <ScrubSlider key={k} label={[tz('Shadow split', '阴影分界'), tz('Midtone split', '中间调分界'), tz('Highlight split', '高光分界')][i]!}
+          value={p[k] * 100} range={[5, 95]} zero={[25, 50, 75][i]} snap={1} format={v => v.toFixed(0) + '%'} testId={`parametric-${k}`}
+          onChange={v => setP(setParametricSplit(p, k, v / 100))} />)}
+        <p className="caption">{tz('Applied before the point curve. Both curves are saved.', '先应用参数曲线，再应用点曲线；两者都会保存。')}</p>
+      </>}
     </div>
   );
 }

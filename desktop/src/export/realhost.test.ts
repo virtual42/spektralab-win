@@ -26,7 +26,8 @@ const executable = process.platform === 'win32' ? 'spektralab-host.exe' : 'spekt
 const enabled = !!dir && !!raw;
 
 function hostConn(d: string) {
-  const p = spawn(join(d, executable), ['--resources', join(d, 'engine')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const resources = process.env.SPEKTRALAB_ENGINE_RESOURCES ?? join(d, 'engine');
+  const p = spawn(join(d, executable), ['--resources', resources], { stdio: ['pipe', 'pipe', 'inherit'] });
   const dec = new FrameDecoder();
   const waiting = new Map<number, (r: { header: Record<string, unknown>; payload: Uint8Array }) => void>();
   p.stdout!.on('data', (c: Buffer) => {
@@ -49,6 +50,40 @@ function hostConn(d: string) {
 }
 
 describe.skipIf(!enabled)('the real host', () => {
+  it('uses the new grade in native preview, cached rerenders, export and soft proof', async () => {
+    const h = hostConn(dir!);
+    try {
+      const opened = await h.call('open', { path: raw, params: { preview_long_edge: 800 } });
+      expect(opened.header.ok, JSON.stringify(opened.header.error)).toBe(true);
+      const sid = (opened.header.result as { session: string }).session;
+      const request = { session: sid, tier: 'full', display: 'srgb', format: 'rgba16', generation: 1, geometry: GEOMETRY_DEFAULT };
+      const plain = await h.call('render_view', { ...request, adjustments: {} });
+      expect(plain.header.ok, JSON.stringify(plain.header.error)).toBe(true);
+      const adjustments = structuredClone(ADJUSTMENTS_DEFAULT);
+      adjustments.vibrance = 70; adjustments.hsl.red.luminance = 60;
+      adjustments.channelMixer.blue.red = 30;
+      adjustments.curves.parametric!.rgb.shadows = 50;
+      const graded = await h.call('render_view', { ...request, adjustments, generation: 2 });
+      expect(graded.header.ok, JSON.stringify(graded.header.error)).toBe(true);
+      expect((graded.header.result as { print_cached: boolean }).print_cached).toBe(true);
+      expect(Buffer.compare(graded.payload, plain.payload)).not.toBe(0);
+      const snapshot = { session: sid, adjustments, geometry: GEOMETRY_DEFAULT, format: 'tiff16', color_space: 'sRGB', long_edge: 180 };
+      const target = join(mkdtempSync(join(tmpdir(), 'spk-mac-grade-')), 'graded.tif');
+      const written = await h.call('export_frame', { ...snapshot, path: target });
+      expect(written.header.ok, JSON.stringify(written.header.error)).toBe(true);
+      expect(readFileSync(target).subarray(0, 2).toString()).toBe('II');
+      const proof = await h.call('render_proof', { ...snapshot, display: 'srgb', proof_long_edge: 180, generation: 3 });
+      expect(proof.header.ok, JSON.stringify(proof.header.error)).toBe(true);
+      const proofImage = (proof.header.result as { image: { width: number; height: number } }).image;
+      const fileSize = written.header.result as { width: number; height: number };
+      expect([proofImage.width, proofImage.height]).toEqual([fileSize.width, fileSize.height]);
+      expect(proof.payload.byteLength).toBe(proofImage.width * proofImage.height * 4);
+      const again = await h.call('render_view', { ...request, adjustments, generation: 4 });
+      expect(again.header.ok, JSON.stringify(again.header.error)).toBe(true);
+      expect(Buffer.compare(again.payload, graded.payload)).toBe(0);
+    } finally { h.close(); }
+  }, 300_000);
+
   it('writes the canvas frame (crop + turn + grade) through write_image', async () => {
     expect(existsSync(join(dir!, executable)), `Host executable missing: ${join(dir!, executable)}`).toBe(true);
     expect(existsSync(raw!), `RAW fixture missing: ${raw}`).toBe(true);

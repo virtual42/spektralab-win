@@ -1,4 +1,4 @@
-# The Linux / Windows desktop app: engine + host, the Tauri frontend, installers.
+# The Linux / Windows desktop app: engine + host, the Tauri frontend and release packages.
 #
 # build.yml stays the macOS gate. This one covers what the port added:
 #
@@ -9,9 +9,8 @@
 #   desktop-checks        typecheck, eslint, vitest, cargo test, Playwright
 #                         (Chromium against the in-page mock host).
 #   package-linux         .deb + AppImage with the Linux host inside.
-#   package-windows       the NSIS installer, built natively on Windows around
-#                         the cross-built host; then installed silently and
-#                         the installed host asked `hello` on a real Windows.
+#   package-windows       standard and full portable ZIPs from one native app build.
+#                         Both extracted hosts must answer hello on Windows.
 #   release-windows       explicit workflow_dispatch only, all jobs green:
 #                         a frozen Windows-only pre-release, never a macOS tag.
 #
@@ -24,15 +23,12 @@
 
 name: Desktop (Linux, Windows)
 
-# Windows_Linux only. main is the macOS product and build.yml is its gate; a
-# change there reaches this port when it is merged into Windows_Linux, and that
-# push runs this. A pull_request run reads the workflow from its base branch's
-# merge, so the filter below keeps PRs into main off the Windows runners too.
+# Run desktop checks on the Windows product branch and pull requests targeting it.
 on:
   push:
-    branches: [Windows_Linux]
+    branches: [spektralab-win]
   pull_request:
-    branches: [Windows_Linux]
+    branches: [spektralab-win]
   workflow_dispatch:
     inputs:
       publish_windows:
@@ -136,7 +132,16 @@ jobs:
             --resources build/host-win-x64/engine
 
       - name: Pack the staged host
-        run: tar -C build -czf host-win-x64.tgz host-win-x64
+        shell: bash
+        run: |
+          pwsh -NoProfile -File engine/build-windows-alignment-deps.ps1 -Download -RuntimeOnly -Jobs 4 \
+            -ToolchainFile "$PWD/engine/cmake/toolchain-mingw-w64.cmake" \
+            -InputCodecPrefix "$PWD/build/deps/input-codecs/install-win-cross" \
+            -JpegPrefix "$PWD/build/win-cross/engine/host/codec-install"
+          mkdir -p build/host-win-x64/engine/{codecs,inference}
+          cp build/deps/windows-alignment/bridge-build/spk_hdr_codecs.dll build/host-win-x64/engine/codecs/
+          cp build/deps/windows-alignment/inference-runtime/onnxruntime.dll build/host-win-x64/engine/inference/
+          tar -C build -czf host-win-x64.tgz host-win-x64
 
       - uses: actions/upload-artifact@v4
         with:
@@ -310,7 +315,10 @@ jobs:
         run: npm run check
 
       - name: Windows release invariants
-        run: node --test ../.github/scripts/windows-release.test.mjs
+        run: node --test ../.github/scripts/windows-release.test.mjs scripts/collect-installers.test.mjs
+
+      - name: Portable ZIP allowlist and privacy regression tests
+        run: python3 -m unittest discover -s ../.github/scripts -p test_windows_portable.py
 
       # tauri::generate_context! embeds ../dist, so it must exist for cargo.
       - name: Web build
@@ -382,7 +390,7 @@ jobs:
           retention-days: 14
 
   package-windows:
-    name: Package (Windows NSIS installer)
+    name: Package (Windows standard and full portable ZIPs)
     needs: [engine-windows-cross, desktop-checks]
     runs-on: windows-latest
     timeout-minutes: 60
@@ -404,10 +412,24 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: host-win-x64
+          path: build
 
       - name: Unpack the staged host
         shell: bash
-        run: mkdir -p build && tar -C build -xzf host-win-x64.tgz
+        run: tar -C build -xzf build/host-win-x64.tgz
+
+      - name: Stage licensed x64 runtime from the Visual Studio redist
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Redist.14.Latest -property installationPath
+          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$crt) { throw 'Visual Studio x64 VC redistributables missing' }
+          foreach ($name in 'msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            $dll = Join-Path $crt.FullName $name
+            $signature = Get-AuthenticodeSignature $dll
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "Invalid redistributable $name" }
+            Copy-Item -LiteralPath $dll -Destination build/host-win-x64/engine/inference
+          }
 
       # The cross-built exe on a real Windows: starts, speaks the protocol,
       # and reports the missing Vulkan driver instead of crashing.
@@ -418,47 +440,47 @@ jobs:
         working-directory: desktop
         run: npm ci
 
-      - name: Build the installer
-        working-directory: desktop
-        run: node scripts/package.mjs win
-
-      # Silent install, then ask the installed host for hello: proves the
-      # installer lays down the app, the sidecar and the engine resources.
-      - name: Install silently and check the installed app
+      - name: Build the standard and full portable ZIPs
         shell: pwsh
         run: |
-          $setup = Get-ChildItem desktop/release/windows/*-setup.exe | Select-Object -First 1
-          if (-not $setup) { throw "no installer in desktop/release/windows" }
-          "installer: $($setup.Name) ($([math]::Round($setup.Length / 1MB, 1)) MB)"
-          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
-          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
-          $roots = @("$env:LOCALAPPDATA\SpektraLab", "$env:ProgramFiles\SpektraLab") | Where-Object { Test-Path $_ }
-          if (-not $roots) { throw "no install directory under LOCALAPPDATA or Program Files" }
-          $app = Get-ChildItem -Path $roots -Recurse -Filter '*.exe' | Where-Object { $_.Name -match '^(SpektraLab|spektralab)\.exe$' } | Select-Object -First 1
-          $hostExe = Get-ChildItem -Path $roots -Recurse -Filter 'spektralab-host*.exe' | Select-Object -First 1
-          $engine = Get-ChildItem -Path $roots -Recurse -Directory -Filter engine | Where-Object { Test-Path (Join-Path $_.FullName 'vulkan') } | Select-Object -First 1
-          if (-not $app) { throw "the app exe is not installed" }
-          if (-not $hostExe) { throw "spektralab-host.exe is not installed" }
-          if (-not $engine) { throw "the engine resources are not installed" }
-          "app:    $($app.FullName)"
-          "host:   $($hostExe.FullName)"
-          "engine: $($engine.FullName)"
-          python .github/scripts/host_hello.py --host $hostExe.FullName --resources $engine.FullName
-          if ($LASTEXITCODE -ne 0) { throw "installed host failed hello" }
-          node .github/scripts/windows-portable.mjs --installed $app.DirectoryName
-          if ($LASTEXITCODE -ne 0) { throw "portable staging failed" }
-          $portable = Get-ChildItem desktop/release/windows -Directory -Filter '*-portable'
-          if (@($portable).Count -ne 1) { throw "expected one portable directory" }
-          python .github/scripts/host_hello.py --host (Join-Path $portable.FullName 'spektralab-host.exe') --resources (Join-Path $portable.FullName 'host/engine')
-          if ($LASTEXITCODE -ne 0) { throw "portable host failed hello" }
-          Compress-Archive -LiteralPath $portable.FullName -DestinationPath ($portable.FullName + '.zip')
+          $models = Join-Path $env:RUNNER_TEMP 'classic-models'
+          node desktop/scripts/stage-offline-models.mjs $models $models --fetch
+          if ($LASTEXITCODE) { throw 'Pinned model provisioning failed' }
+          node desktop/scripts/package.mjs windows --models $models --output build/windows-artifacts
+          if ($LASTEXITCODE) { throw 'Portable build failed' }
+
+      - name: Check both extracted portable applications
+        shell: pwsh
+        run: |
+          $artifacts = @(Get-ChildItem -LiteralPath build/windows-artifacts -Force)
+          $zips = @($artifacts | Where-Object { !$_.PSIsContainer -and $_.Name -like '*-portable.zip' })
+          if ($artifacts.Count -ne 2 -or $zips.Count -ne 2) { throw 'Expected exactly two portable archives' }
+          $testRoot = Join-Path $env:RUNNER_TEMP 'spk-portable-check'
+          foreach ($zip in $zips) {
+            Expand-Archive -LiteralPath $zip.FullName -DestinationPath $testRoot
+            $portable = Join-Path $testRoot $zip.BaseName
+            foreach ($name in 'portable.json','spektralab.exe','tools/metadata/exiftool.exe') {
+              if (!(Test-Path -LiteralPath "$portable/$name" -PathType Leaf)) { throw "Missing $name in $($zip.Name)" }
+            }
+            $hostExe = "$portable/spektralab-host.exe"
+            $engine = "$portable/host/engine"
+            python .github/scripts/host_hello.py --host $hostExe --resources $engine --expect-hdr enabled
+            if ($LASTEXITCODE) { throw "Portable host failed hello in $($zip.Name)" }
+            python desktop/agent/smoke.py --app $portable --host $hostExe --resources $engine --storage-only
+            if ($LASTEXITCODE) { throw "Portable CLI storage failed in $($zip.Name)" }
+            if ($zip.Name -like '*-classic-portable.zip') {
+              $withoutCodec = Join-Path $env:RUNNER_TEMP 'engine-without-hdr'
+              New-Item -ItemType Directory -Path $withoutCodec | Out-Null
+              Get-ChildItem -LiteralPath $engine | Where-Object Name -ne 'codecs' | Copy-Item -Destination $withoutCodec -Recurse
+              python .github/scripts/host_hello.py --host $hostExe --resources $withoutCodec --expect-hdr disabled
+              if ($LASTEXITCODE) { throw 'Host advertised HDR without the codec' }
+            }
+          }
 
       - uses: actions/upload-artifact@v4
         with:
           name: spektralab-windows-x64
-          path: |
-            desktop/release/windows/*-setup.exe
-            desktop/release/windows/*-portable.zip
+          path: build/windows-artifacts/*-portable.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -468,7 +490,7 @@ jobs:
   release-windows:
     name: Publish the Windows pre-release
     needs: [engine-linux, engine-windows-cross, engine-windows-msvc, desktop-checks, package-linux, package-windows]
-    if: github.ref == 'refs/heads/Windows_Linux' && github.event_name == 'workflow_dispatch' && inputs.publish_windows
+    if: github.ref == 'refs/heads/spektralab-win' && github.event_name == 'workflow_dispatch' && inputs.publish_windows
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

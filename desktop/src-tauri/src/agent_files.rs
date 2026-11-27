@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 #[derive(Debug, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -23,12 +23,13 @@ fn rendering_preferences(root: &Path) -> Result<RenderPreferences, String> {
 }
 #[tauri::command]
 pub fn agent_rendering_set(app: AppHandle, preferences: RenderPreferences) -> Result<(), String> {
-    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let root = crate::storage_paths::data(&app);
     // Only app-wide booleans; no image/sidecar access and no workspace lease.
     files::write_atomic(&root.join("Agents/rendering.json"), &serde_json::to_vec(&preferences).map_err(|e| e.to_string())?)
 }
 
 pub fn data_dir() -> Result<PathBuf, String> {
+    if let Some(root)=crate::storage_paths::portable_directory()? { return Ok(root.join("Data")); }
     #[cfg(windows)] let root = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(windows))] let root = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
     root.map(|p| p.join("app.spektralab.desktop")).ok_or_else(|| "Application data directory is unavailable".into())
@@ -73,10 +74,10 @@ pub fn status(root: &Path) -> Result<Value, String> {
         "mcp_config":{"mcpServers":{"spektralab":{"command":node,"args":[script,"mcp"]}}}}))
 }
 #[tauri::command]
-pub fn agent_access_get(app: AppHandle) -> Result<Value, String> { status(&app.path().app_data_dir().map_err(|e|e.to_string())?) }
+pub fn agent_access_get(app: AppHandle) -> Result<Value, String> { status(&crate::storage_paths::data(&app)) }
 #[tauri::command]
 pub fn agent_access_set(app: AppHandle, enabled: bool) -> Result<Value, String> {
-    let root=app.path().app_data_dir().map_err(|e|e.to_string())?;
+    let root=crate::storage_paths::data(&app);
     files::write_atomic(&root.join("Agents/access.json"), &serde_json::to_vec(&json!({"enabled":enabled})).unwrap())?;
     status(&root)
 }
@@ -98,26 +99,40 @@ pub fn agent_cli_uninstall() -> Result<(),String> {
     if !fs::read_to_string(&p).map_err(|e|e.to_string())?.contains(MARKER){return Err("The command is not SpektraLab's; it was left unchanged.".into())}
     fs::remove_file(p).map_err(|e|e.to_string())
 }
+// Stored GUI selections travel through this authenticated local helper when the
+// CLI changes even one global setting. A photo document uses the host's wire
+// budget. The smaller limit still applies to ordinary file commands.
+fn request_limit(method: &str) -> usize {
+    if method == "sidecar_save" { crate::framing::MAX_HEADER_BYTES as usize } else { 2 * 1024 * 1024 }
+}
+
 pub fn serve() -> i32 {
     let root=match data_dir(){Ok(p)=>p,Err(e)=>{eprintln!("{e}");return 1}};
     let store=SidecarStore{dir:root.join("Sidecars")}; let mut lease:Option<File>=None;
     for line in std::io::stdin().lock().lines() {
         let line=match line {Ok(s)=>s,Err(_)=>return 1};
-        if line.len()>2*1024*1024 {return 2}
+        if line.len() > crate::framing::MAX_HEADER_BYTES as usize { return 2; }
         let q:Value=match serde_json::from_str(&line){Ok(v)=>v,Err(_)=>{println!("{{\"ok\":false,\"error\":\"Invalid JSON\"}}");continue}};
         let result=(||->Result<Value,String>{
             let method=q["method"].as_str().ok_or("Missing method")?; let p=&q["params"];
+            if line.len() > request_limit(method) { return Err("File command exceeds its size limit".into()); }
             if method=="status" {let mut s=status(&root)?;s["appData"]=json!(root);return Ok(s)}
             if method=="end" {lease=None;return Ok(json!({}))}
             if !enabled(&root) {return Err("Command line and agent access is off. Enable Settings > Agents.".into())}
             if method=="begin" {if lease.is_some(){return Err("A workspace lease is already held".into())} lease=Some(acquire(&root)?);return Ok(json!({}))}
             if lease.is_none(){return Err("A workspace operation lease is required".into())}
             match method {
+                #[cfg(windows)]
+                "host_program" => {
+                    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+                    Ok(json!(crate::files::compatible_program_path(app.with_file_name("spektralab-host.exe"))))
+                }
+                "library" => crate::library::call(&root, &store, p),
                 "rendering" => serde_json::to_value(rendering_preferences(&root)?).map_err(|e|e.to_string()),
                 "sidecar_load"|"sidecar_save" => {
                     let path=PathBuf::from(p["path"].as_str().ok_or("Missing image path")?);
                     if !path.is_absolute()||!path.is_file()||(!files::is_image(&path)&&!crate::pairs::is_pair(&path)){return Err("An existing absolute image path is required".into())}
-                    if method=="sidecar_load" {Ok(store.load(&path).unwrap_or(Value::Null))}
+                    if method=="sidecar_load" {Ok(store.load(&path)?.unwrap_or(Value::Null))}
                     else {let v=&p["value"];if !v.is_object(){return Err("Sidecar must be an object".into())}let dest=store.save(&path,v)?;
                         let journal=root.join("Agents/changed.json");
                         let prior=fs::read(&journal).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);

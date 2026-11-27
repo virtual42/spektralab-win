@@ -1,5 +1,5 @@
 import { describe,it,expect,vi } from 'vitest';
-import { document, fields, merge, Refused, validate } from './schema';
+import { document, fields, merge, Refused, validate, validateCurveSplits } from './schema';
 import { newSidecar } from '../src/shared/sidecar';
 import { StockCatalog } from '../src/shared/stocks';
 import { checkTool,mcp,tools } from './tools';
@@ -7,6 +7,14 @@ import { parse } from './cli';
 import { renderPreferences, RENDER_PREFERENCES_DEFAULT } from '../src/shared/renderPreferences';
 const catalog=new StockCatalog([{id:'film',name:'Film',stage:'filming',use:'still',hasPreviewLUT:false},{id:'paper',name:'Paper',stage:'printing',use:'still',hasPreviewLUT:false}]);
 describe('Agent edit contract',()=>{
+  it('accepts new grade fields and validates splits against the merged document',()=>{
+    const patch={adjustments:{vibrance:35,hsl:{blue:{hue:20}},channelMixer:{red:{green:25}},curves:{parametric:{rgb:{shadows:30,shadowSplit:.3}}}}};
+    expect(validate(patch,catalog)).toContain('adjustments.hsl.blue.hue');
+    const doc=merge(document(newSidecar()),patch);expect(()=>validateCurveSplits(doc)).not.toThrow();
+    expect(()=>validate({adjustments:{vibrance:101}},catalog)).toThrow(Refused);
+    expect(()=>validate({adjustments:{hsl:{blue:{hue:Infinity}}}},catalog)).toThrow(Refused);
+    expect(()=>validateCurveSplits(merge(doc,{adjustments:{curves:{parametric:{rgb:{shadowSplit:.6}}}}}))).toThrow('gap');
+  });
   it('lists every stored leaf, including explicitly read-only derived fields',()=>{
     const paths=new Set(fields(catalog).map(f=>f.path));
     function walk(v:unknown,p:string){if(paths.has(p))return;if(v&&typeof v==='object'&&!Array.isArray(v)){for(const[k,x]of Object.entries(v))walk(x,p?`${p}.${k}`:k)}else throw new Error('Missing schema: '+p)}
@@ -44,7 +52,7 @@ describe('User CLI/MCP shared tools',()=>{
     await expect(parse(['export','photo.ARW','--unknown','x'])).rejects.toThrow('Unknown option');
   });
   it('has a one-to-one command/tool table and rejects extra/missing/invalid arguments',()=>{
-    expect(tools).toHaveLength(12);expect(new Set(tools.map(t=>t.command)).size).toBe(12);
+    expect(tools).toHaveLength(13);expect(new Set(tools.map(t=>t.command)).size).toBe(tools.length);
     expect(()=>checkTool('place_scene',{path:'a',highlight:7,shadow:0})).toThrow();
     expect(()=>checkTool('preview_image',{path:'a',long_edge:64.5})).toThrow();
     expect(()=>checkTool('edit_image',{path:'a',patch:{},overwrite:true})).toThrow();

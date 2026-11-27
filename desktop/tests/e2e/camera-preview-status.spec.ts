@@ -24,3 +24,16 @@ test('camera preview badge distinguishes pending, failure and idle in both langu
     }
   }
 });
+
+test('filmstrip file names sit directly above the camera preview footer at each interface scale', async ({page}) => {
+  await page.goto('/?open=');
+  const name = page.locator('.filmstrip .thumb-name').first();
+  await expect(name).toBeVisible();
+  for (const scale of [100,115,130]) {
+    await page.evaluate(scale => (window as unknown as {__spk:{settingsStore:{getState():{set(k:string,v:number):void}}}}).__spk.settingsStore.getState().set('interfaceScale',scale),scale);
+    const gap = await page.locator('.filmstrip-footer').evaluate(footer =>
+      footer.getBoundingClientRect().top - document.querySelector('.filmstrip .thumb-name')!.getBoundingClientRect().bottom);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(12);
+  }
+});

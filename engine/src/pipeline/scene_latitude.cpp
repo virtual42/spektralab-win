@@ -14,9 +14,36 @@
 
 #include "pipeline.hpp"
 #include "latitude_fit.hpp"
+#include "local_masks.hpp"
 #include "timer.hpp"
 
 namespace spk {
+
+bool Pipeline::scene_curve_wanted() const {
+    return !params_.camera.scene_curve.empty() && !params_.debug.lut_mode;
+}
+
+bool Pipeline::node_scene_curve(const Image& in, Image& out, std::string& error) {
+    Timer t(this, "filming.expose.scene_curve");
+    std::vector<float> table;
+    size_t n = 0;
+    if (!parse_scene_curve(params_.camera.scene_curve, table, n, error)) return false;
+    // p[6]: Film Exposure, which `node_exposure` applies after this node. The
+    // table is read at E + c (RFC-035 §5.3), so the curve the person drew is on
+    // the scene as exposed onto the film, and a +1 EV Film Exposure moves the
+    // scene along the curve rather than the curve along the scene.
+    const float p[7] = {float(n), float(kSceneCurveStops), float(slm::kMidgray),
+                        float(rgb_to_xyz_ae_.m[1][0]), float(rgb_to_xyz_ae_.m[1][1]), float(rgb_to_xyz_ae_.m[1][2]),
+                        float(params_.camera.exposure_compensation_ev)};
+    gpu::BufferRef p_buf = gpu_->upload(p, sizeof p, error);
+    gpu::BufferRef t_buf = gpu_->upload(table.data(), table.size() * sizeof(float), error);
+    if (!p_buf || !t_buf || !alloc_like(in, out, error)) return false;
+    const uint32_t count[1] = {uint32_t(in.pixels())};
+    return gpu_->dispatch("spk_scene_curve",
+                          {gpu::Arg::buf(in.buf), gpu::Arg::buf(p_buf), gpu::Arg::buf(t_buf),
+                           gpu::Arg::inline_bytes(count, 1), gpu::Arg::buf(out.buf)},
+                          in.pixels(), error);
+}
 
 bool Pipeline::scene_latitude_wanted() const {
     const SceneLatitudeParams& s = params_.camera.scene_latitude;
@@ -66,6 +93,54 @@ bool Pipeline::node_scene_latitude(const Image& in, Image& out, std::string& err
                           {gpu::Arg::buf(in.buf), gpu::Arg::buf(p_buf), gpu::Arg::inline_bytes(n, 1),
                            gpu::Arg::buf(out.buf)},
                           in.pixels(), error);
+}
+
+bool Pipeline::scene_curve_histogram(const Image& in, double ev, Json& histogram,
+                                     std::string& error, const double* region) {
+    set_auto_exposure_ev(ev);
+    Image cur, next;
+    if (!film_prefix(in, FrameShape{in.h, in.w}, cur, error)) return false;
+    if (scene_latitude_wanted()) {
+        if (!node_scene_latitude(cur, next, error)) return false;
+        cur = next;
+    }
+    if (local_masks_.count) {
+        if (!masks::apply_scene_baked(gpu_, cur, local_masks_, next, error, cur.h, 0)) return false;
+        cur = next;
+    }
+    if (scene_curve_wanted()) {
+        if (!node_scene_curve(cur, next, error)) return false;
+        cur = next;
+    }
+    std::vector<float> pixels;
+    if (!read_back(cur, pixels, error)) return false;
+    constexpr size_t bins = 64;
+    double counts[4][bins]{}, samples[4]{};
+    const double gain = std::pow(2., params_.camera.exposure_compensation_ev);
+    for (size_t i = 0; i < cur.pixels(); ++i) {
+        if (region) {
+            const double x = (double(i % cur.w) + .5) / cur.w, y = (double(i / cur.w) + .5) / cur.h;
+            if (x < region[0] || x >= region[2] || y < region[1] || y >= region[3]) continue;
+        }
+        const double r = pixels[i*3], g = pixels[i*3+1], b = pixels[i*3+2];
+        const double values[4] = {rgb_to_xyz_ae_.m[1][0]*r + rgb_to_xyz_ae_.m[1][1]*g + rgb_to_xyz_ae_.m[1][2]*b, r, g, b};
+        for (size_t c = 0; c < 4; ++c) {
+            const double v = values[c] * gain;
+            if (!(v > 0) || !std::isfinite(v)) continue;
+            const double e = std::clamp(std::log2(v/slm::kMidgray), -8., 8.);
+            const size_t bin = std::min(bins-1, size_t((e+8.)/16.*bins));
+            counts[c][bin]++; samples[c]++;
+        }
+    }
+    histogram = Json::object();
+    histogram.set("lo_ev", Json(-8.)); histogram.set("hi_ev", Json(8.));
+    const char* names[] = {"luma", "red", "green", "blue"};
+    for (size_t c = 0; c < 4; ++c) {
+        Json values = Json::array();
+        for (double n : counts[c]) values.push(Json(samples[c] ? n/samples[c] : 0.));
+        histogram.set(names[c], std::move(values));
+    }
+    return true;
 }
 
 bool Pipeline::scene_latitude_sample(const Image& in, double ev, std::vector<double>& E,

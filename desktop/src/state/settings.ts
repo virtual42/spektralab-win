@@ -8,10 +8,14 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 import type { LanguageSetting } from '../i18n';
-import type { SideUnit } from '@shared/params';
+import { GUIDE_NAMES, type CropGuide } from '../shared/cropGuides';
+import type { FilmPaperRule, SideUnit } from '@shared/params';
+import type { PreviewWorkload } from '@shared/protocol';
 import type { PreviewGamut } from '../canvas/colorSpace';
 import { RENDER_PREFERENCES_DEFAULT, renderPreferences } from '@shared/renderPreferences';
 import { NEW_PHOTO_DEFAULTS, type NewPhotoDefaults } from '@shared/newPhotoDefaults';
+
+import { pathKey, recentKey, validRecent, type RecentItem } from './recent';
 
 export type InterfaceScale = 100 | 115 | 130;
 export const INTERFACE_SCALES: InterfaceScale[] = [100, 115, 130];
@@ -27,6 +31,17 @@ export function boundedPanelWidth(key: keyof typeof PANEL_WIDTHS, width: number)
 }
 
 export interface Settings extends NewPhotoDefaults {
+  batchLoading: PreviewWorkload;
+  filmPaperRule: FilmPaperRule;
+  followPreviousStock: boolean;
+  hdrHeadroom:number;
+  hdrFollowDisplay:boolean;
+  theme:'dark'|'light'|'system';
+  canvasBackground:number;
+  spaceCompare:'hold'|'toggle';
+  panelOrder:Record<string,number>;
+  autoCheckUpdates:boolean;
+  lastAutoUpdateAt:number;
   language: LanguageSetting;
   interfaceScale: InterfaceScale;
   previewLongEdge: number;
@@ -36,6 +51,13 @@ export interface Settings extends NewPhotoDefaults {
   recalculateEffectsAfterCrop: boolean;
   diBlueCompensation: boolean;
   parametersTab: 'preDev' | 'postDev';
+  leftModule: 'materials' | 'process' | 'presets' | 'history';
+  rightModule: 'adjust' | 'crop' | 'masks' | 'info';
+  cropStage: 'negative' | 'print';
+  cropGuide: CropGuide;
+  guideCorner: number;
+  maskTab: 'follow' | 'preDev' | 'postDev';
+  histogramTransparency: number;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
   filmstripCollapsed: boolean;
@@ -47,11 +69,18 @@ export interface Settings extends NewPhotoDefaults {
   folderRawOnly: boolean;
   /** Folders opened most recently, newest first (File › Open Recent). */
   recentFolders: string[];
+  recentItems: RecentItem[];
+  migratedRecentProjects: boolean;
   settingsPage: 'general' | 'rendering' | 'memory' | 'diagnostics' | 'agents';
 }
 
 export const SETTINGS_DEFAULT: Settings = {
+  batchLoading: 'balanced',
   ...NEW_PHOTO_DEFAULTS,
+  filmPaperRule: 'recommended',
+  followPreviousStock: true,
+  hdrHeadroom:4,hdrFollowDisplay:true,
+  theme:'dark', canvasBackground:0x5f/255, spaceCompare:'hold', panelOrder:{}, autoCheckUpdates:false,lastAutoUpdateAt:0,
   language: 'system',
   interfaceScale: 115,
   previewLongEdge: 2560,
@@ -60,6 +89,8 @@ export const SETTINGS_DEFAULT: Settings = {
   decoupleEffects: false,
   ...RENDER_PREFERENCES_DEFAULT,
   parametersTab: 'preDev',
+  leftModule: 'materials', rightModule: 'adjust', cropStage: 'negative', cropGuide:'thirds', guideCorner:0, maskTab: 'follow',
+  histogramTransparency: 60,
   leftCollapsed: false,
   rightCollapsed: false,
   filmstripCollapsed: false,
@@ -69,7 +100,7 @@ export const SETTINGS_DEFAULT: Settings = {
   collapsedSections: {},
   lastFolder: null,
   folderRawOnly: false,
-  recentFolders: [],
+  recentFolders: [], recentItems: [], migratedRecentProjects: false,
   settingsPage: 'general',
 };
 
@@ -87,15 +118,34 @@ export function loadSettings(storage: Pick<Storage, 'getItem'> | null): Settings
       if (v !== undefined && (typeof v === typeof d || d === null)) out[k] = v;
     }
     const s = out as unknown as Settings;
+    if (!['low','balanced','full'].includes(s.batchLoading)) s.batchLoading = 'balanced';
+    if (!['materials','process','presets','history'].includes(s.leftModule)) s.leftModule = 'materials';
+    if (!['adjust','crop','masks','info'].includes(s.rightModule)) s.rightModule = 'adjust';
+    if (!GUIDE_NAMES.includes(s.cropGuide)) s.cropGuide = 'thirds';
+    if (![0,1,2,3].includes(s.guideCorner)) s.guideCorner = 0;
+    if (!['negative','print'].includes(s.cropStage)) s.cropStage = 'negative';
+    if (!['preDev','postDev'].includes(s.parametersTab)) s.parametersTab = 'preDev';
+    if (!['follow','preDev','postDev'].includes(s.maskTab)) s.maskTab = 'follow';
+    if (s.filmPaperRule !== 'keepManual') s.filmPaperRule = 'recommended';
     if (!INTERFACE_SCALES.includes(s.interfaceScale)) s.interfaceScale = SETTINGS_DEFAULT.interfaceScale;
     if (!(PREVIEW_EDGES as readonly number[]).includes(s.previewLongEdge)) s.previewLongEdge = SETTINGS_DEFAULT.previewLongEdge;
     if (!(['auto', 'srgb', 'display-p3'] as const).includes(s.previewGamut)) s.previewGamut = SETTINGS_DEFAULT.previewGamut;
+    if(!Number.isFinite(s.hdrHeadroom)||s.hdrHeadroom<=1||s.hdrHeadroom>16)s.hdrHeadroom=4;
+    if (!Number.isFinite(s.histogramTransparency) || s.histogramTransparency < 0 || s.histogramTransparency > 100) s.histogramTransparency = SETTINGS_DEFAULT.histogramTransparency;
+    s.hdrFollowDisplay=s.hdrFollowDisplay!==false;
+    if(!['dark','light','system'].includes(s.theme))s.theme='dark';
+    if(!Number.isFinite(s.canvasBackground)||s.canvasBackground<0||s.canvasBackground>1)s.canvasBackground=SETTINGS_DEFAULT.canvasBackground;
+    if(!['hold','toggle'].includes(s.spaceCompare))s.spaceCompare='hold';
+    s.panelOrder=Object.fromEntries(Object.entries(s.panelOrder??{}).filter(([k,v])=>k.length<128&&typeof v==='number'&&Number.isInteger(v)&&Math.abs(v)<1000));
+    if(!Number.isFinite(s.lastAutoUpdateAt))s.lastAutoUpdateAt=0;
     s.leftWidth = boundedPanelWidth('leftWidth', s.leftWidth);
     s.rightWidth = boundedPanelWidth('rightWidth', s.rightWidth);
     if (!Number.isInteger(s.filmEdgeBodySeed) || s.filmEdgeBodySeed < 0 || s.filmEdgeBodySeed > 2147483647) s.filmEdgeBodySeed = 0;
     if (!['general', 'rendering', 'memory', 'diagnostics', 'agents'].includes(s.settingsPage)) s.settingsPage = 'general';
     s.recentFolders = (Array.isArray(s.recentFolders) ? s.recentFolders : [])
       .filter((p): p is string => typeof p === 'string' && p.length > 0).slice(0, RECENT_FOLDERS_MAX);
+    s.recentItems = Array.isArray(o.recentItems) ? o.recentItems.filter(validRecent).slice(0, 12) :
+      s.recentFolders.map(path => ({kind:'folder', path, rawOnly:s.folderRawOnly}));
     return s;
   } catch {
     return SETTINGS_DEFAULT;
@@ -104,7 +154,7 @@ export function loadSettings(storage: Pick<Storage, 'getItem'> | null): Settings
 
 export interface SettingsStore extends Settings {
   set<K extends keyof Settings>(key: K, value: Settings[K]): void;
-  toggleSection(key: string): void;
+  toggleSection(key: string, initiallyCollapsed?: boolean): void;
 }
 
 export function createSettingsStore(storage: Pick<Storage, 'getItem' | 'setItem'> | null): StoreApi<SettingsStore> {
@@ -115,9 +165,9 @@ export function createSettingsStore(storage: Pick<Storage, 'getItem' | 'setItem'
       set({ [key]: value } as Partial<SettingsStore>);
       persist(get());
     },
-    toggleSection(key) {
+    toggleSection(key, initiallyCollapsed = false) {
       const c = { ...get().collapsedSections };
-      c[key] = !c[key];
+      c[key] = !(c[key] ?? initiallyCollapsed);
       set({ collapsedSections: c });
       persist(get());
     },
@@ -161,7 +211,21 @@ export function withRecentFolder(recent: readonly string[], dir: string): string
   return [dir, ...recent.filter((p) => !sameFolder(p, dir))].slice(0, RECENT_FOLDERS_MAX);
 }
 
-export function rememberFolder(dir: string) {
+export function rememberItem(item: RecentItem) {
+  const s = settingsStore.getState(), key = recentKey(item);
+  if (JSON.stringify(s.recentItems[0]) === JSON.stringify(item)) return;
+  s.set('recentItems', [item, ...s.recentItems.filter(entry => recentKey(entry) !== key)].slice(0, 12));
+}
+export function rememberActive(key: string | null, path: string) {
+  if (!key) return;
+  const s = settingsStore.getState(), item = s.recentItems.find(entry => recentKey(entry) === key);
+  if (item?.kind !== 'photos') return;
+  const active = item.paths.find(p => pathKey(p) === pathKey(path));
+  if (active && item.active !== active) s.set('recentItems', s.recentItems.map(entry => entry === item ? {...item, active} : entry));
+}
+
+export function rememberFolder(dir: string, rawOnly = settingsStore.getState().folderRawOnly) {
+  rememberItem({kind:'folder', path:dir, rawOnly});
   const s = settingsStore.getState();
   const next = withRecentFolder(s.recentFolders, dir);
   // Opening the folder already in front again changes nothing, and so
@@ -172,11 +236,14 @@ export function rememberFolder(dir: string) {
 
 export function forgetRecentFolders() {
   settingsStore.getState().set('recentFolders', []);
+  settingsStore.getState().set('recentItems', []);
+  settingsStore.getState().set('migratedRecentProjects', true);
 }
 
 /** One folder leaves the list (it is no longer there). */
 export function forgetRecentFolder(dir: string) {
   const s = settingsStore.getState();
+  s.set('recentItems', s.recentItems.filter(item => item.kind !== 'folder' || !sameFolder(item.path, dir)));
   if (s.recentFolders.some((p) => sameFolder(p, dir))) s.set('recentFolders', s.recentFolders.filter((p) => !sameFolder(p, dir)));
 }
 // The headless CLI has no WebView localStorage. Mirror only the two switches

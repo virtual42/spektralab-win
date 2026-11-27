@@ -87,6 +87,33 @@ describe('recent folders', () => {
     await session.openFolder('/photos/roll 2');
     expect(settings.settingsStore.getState().recentFolders).toEqual(['/photos/roll 2']);
   });
+  it('remembers the exact ordered group, its active photograph, and an appended drop separately', async () => {
+    const paths = ['/one/b.ARW', '/two/a.ARW'];
+    await session.openPaths(paths);
+    await session.select(paths[1]!);
+    await session.openPaths(['/three/c.ARW'], { appendFiles: true });
+    expect(session.sessionStore.getState().frames.map(f => f.path)).toEqual([...paths, '/three/c.ARW']);
+    expect(settings.settingsStore.getState().recentItems).toEqual([
+      {kind:'photos', paths:['/three/c.ARW'], active:'/three/c.ARW'},
+      {kind:'photos', paths, active:paths[1]},
+    ]);
+  });
+  it('reopens only available group members, keeps missing references, and leaves an open roll usable if all are missing', async () => {
+    const paths=['/x/a.ARW','/y/b.ARW','/z/c.ARW'];
+    await session.openPaths(paths);
+    const item=settings.settingsStore.getState().recentItems[0]!;
+    if(item.kind!=='photos') throw new Error('expected a photo group');
+    const files=(available:string[])=>available.map(path=>({path,name:path.split('/').pop()!,size:1,mtime_ms:0}));
+    fake.expandPaths.mockResolvedValueOnce(files([paths[2]!,paths[0]!]));
+    await session.openPaths(paths,{restore:item});
+    expect(session.sessionStore.getState().frames.map(f=>f.path)).toEqual([paths[0],paths[2]]);
+    expect(session.sessionStore.getState().missingRecent).toEqual(['b.ARW']);
+    expect(settings.settingsStore.getState().recentItems[0]).toMatchObject({paths});
+    fake.expandPaths.mockResolvedValueOnce([]);
+    await session.openPaths(paths,{restore:item});
+    expect(session.sessionStore.getState().selection).toBe(paths[0]);
+    expect(session.sessionStore.getState().missingRecent).toHaveLength(3);
+  });
   it('forgets the list on request', async () => {
     await session.openFolder('/photos/roll 1');
     settings.forgetRecentFolders();

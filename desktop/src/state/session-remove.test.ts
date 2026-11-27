@@ -12,6 +12,7 @@ const fake = vi.hoisted(() => ({
   loadCatalog: vi.fn(),
   state: vi.fn(),
   load: vi.fn(),
+  writeHistory: vi.fn(async (_value: unknown) => {}),
   save: vi.fn(async (_path: string, _sidecar: unknown) => ''),
   open: vi.fn(async () => ({ session: 's2', width: 6, height: 4, kind: 'raw', metadata: { orientation: 1 } })),
   close: vi.fn(async () => {}),
@@ -29,7 +30,12 @@ vi.mock('../host/client', () => ({
 }));
 vi.mock('../platform', () => ({
   platform: () => ({
-    log: () => {}, sidecarLoad: fake.load, sidecarSave: fake.save,
+    log: () => {}, sidecarLoad: fake.load,
+    sidecarSave: async (path: string, value: unknown, history?: { value: unknown }) => {
+      if (history) await fake.writeHistory(history.value);
+      return fake.save(path, value);
+    },
+    storeRead: async () => null, storeWrite: (_area: string, _name: string, value: unknown) => fake.writeHistory(value),
     listImages: async () => [], expandPaths: async () => [], setTitle: async () => {},
     onOpenPaths: () => {}, onDrop: () => {}, takeLaunchPaths: async () => [],
   }),
@@ -61,6 +67,30 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('removeFrames', () => {
+  it('keeps the background edit intact when the synchronization history cannot be written', async () => {
+    const target = '/owned/c.ARW', look = newSidecar();
+    look.adjustments = { ...look.adjustments, exposure: 2 };
+    fake.writeHistory.mockRejectedValueOnce(new Error('read-only history'));
+    await expect(session.applySettingsClip({ groups: ['light'], settings: look, sourceName: 'b' }, [target]))
+      .rejects.toThrow('read-only history');
+    expect(fake.save).not.toHaveBeenCalled();
+    await session.applySettingsClip({ groups: ['light'], settings: look, sourceName: 'b' }, [target]);
+    expect(fake.save).toHaveBeenCalledWith(target, expect.objectContaining({ adjustments: expect.objectContaining({ exposure: 2 }) }));
+  });
+  it.each(['photo', 'folder'])('retains the dirty editor when a %s change cannot save, and retries', async (route) => {
+    const old = '/owned/b.ARW', next = '/owned/c.ARW';
+    session.setAdjustments(a => ({ ...a, exposure: 1.25 }));
+    fake.save.mockRejectedValue(new Error('read-only test record'));
+    const navigate = () => route === 'folder' ? session.openFolder('/another', { rawOnly: false }) : session.select(next);
+    await navigate();
+    expect(session.sessionStore.getState()).toMatchObject({ selection: old, folder: '/owned', engineSession: 's1',
+      sidecar: { adjustments: { exposure: 1.25 } } });
+    expect(fake.close).not.toHaveBeenCalled();
+    fake.save.mockResolvedValue('');
+    await navigate();
+    expect(fake.save).toHaveBeenCalledWith(old, expect.objectContaining({ adjustments: expect.objectContaining({ exposure: 1.25 }) }));
+    expect(session.sessionStore.getState().selection).toBe(route === 'folder' ? null : next);
+  });
   it('drops a frame that is not open and keeps the canvas where it is', async () => {
     await session.removeFrames(['/owned/d.ARW']);
     expect(paths()).toEqual(['/owned/a.ARW', '/owned/b.ARW', '/owned/c.ARW']);

@@ -32,13 +32,17 @@ impl Workspace {
     }
     pub fn load(&self,store:&SidecarStore,image:&Path)->Result<Option<Value>,String>{
         let _versions=self.versions.lock().map_err(|e|e.to_string())?;
-        let mut value=store.load(image);let revision=revision(&value);
+        let mut value=store.load(image)?;let revision=revision(&value);
         if let Some(v)=value.as_mut(){v["_spkRevision"]=json!({"key":store.path_for(image),"base":revision});}
         Ok(value)
     }
     pub fn save(&self,store:&SidecarStore,image:&Path,value:&Value)->Result<PathBuf,String>{
+        self.save_with_history(store, image, value, None)
+    }
+    pub fn save_with_history(&self, store: &SidecarStore, image: &Path, value: &Value,
+                             history: Option<(&Path, &Value)>) -> Result<PathBuf, String> {
         let mut versions=self.versions.lock().map_err(|e|e.to_string())?;
-        let key=store.path_for(image);let disk=revision(&store.load(image));
+        let key=store.path_for(image);let disk=revision(&store.load(image)?);
         // The token travels with the edit snapshot (Sidecar.raw). Loading a
         // newer version in another UI task must never rebase an older edit.
         if let Some(token)=value.get("_spkRevision"){
@@ -48,12 +52,25 @@ impl Workspace {
             }
         }
         let base=if value["_spkRevision"]["key"]==json!(key){value["_spkRevision"]["base"].as_str().unwrap_or("missing")}else{"missing"}.to_string();
-        let chain=(key,base.clone());let expected=versions.get(&chain).unwrap_or(&base);
+        let chain=(key,base.clone());
+        let expected=if history.is_some() { &base } else { versions.get(&chain).unwrap_or(&base) };
         if expected!=&disk{
             return Err("EXTERNAL_EDIT_CONFLICT: This photo was edited by another process. Your unsaved edits are preserved; reload the photo to use the saved external edits.".into())
         }
         let mut clean=value.clone();if let Some(o)=clean.as_object_mut(){o.remove("_spkRevision");}
-        let path=store.save(image,&clean)?;versions.insert(chain,revision(&store.load(image)));Ok(path)
+        // The history document can be read against either sidecar snapshot.
+        // The sidecar rename commits the change, under the same revision lock.
+        if let Some((path, record)) = history {
+            crate::files::write_edit_store(path,record.clone())?;
+        }
+        let path = store.save(image, &clean)?;
+        if history.is_some() {
+            // A background edit never authorizes an older foreground snapshot.
+            versions.retain(|(key, _), _| key != &chain.0);
+        } else {
+            versions.insert(chain, revision(&store.load(image)?));
+        }
+        Ok(path)
     }
 }
 fn revision(value:&Option<Value>)->String{
@@ -63,6 +80,41 @@ fn revision(value:&Option<Value>)->String{
 
 #[cfg(test)] mod tests {
     use super::*;use serde_json::json;
+    #[test] fn corrupt_edit_is_neither_missing_nor_overwritable() {
+        let root=std::env::temp_dir().join(format!("spk-corrupt-edit-{}",std::process::id()));
+        let store=SidecarStore{dir:root.join("Sidecars")};
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let image=root.join("photo.png");std::fs::write(&image,b"owned").unwrap();
+        let path=store.path_for(&image);let broken=br#"{"params":{"exposure":1.75},"adjustments":"#;
+        std::fs::write(&path,broken).unwrap();
+        let workspace=Workspace::new(root.clone());
+        assert!(workspace.load(&store,&image).is_err(), "a damaged edit was reported as missing");
+        assert!(workspace.save(&store,&image,&json!({"edit":0})).is_err());
+        assert_eq!(std::fs::read(path).unwrap(),broken);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn staged_history_and_foreground_snapshots_do_not_overwrite_each_other() {
+        let root = std::env::temp_dir().join(format!("spk-linked-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let image = root.join("owned.png");
+        std::fs::write(&image, b"fixture").unwrap();
+        let store = SidecarStore { dir: root.join("Sidecars") };
+        let workspace = Workspace::new(root.clone());
+        workspace.save(&store, &image, &json!({"edit":1})).unwrap();
+        let mut old = workspace.load(&store, &image).unwrap().unwrap();
+        let mut applied = old.clone();
+        applied["edit"] = json!(2);
+        let history = root.join("History/owned.json");
+        let record = json!({"version":1});
+        workspace.save_with_history(&store, &image, &applied, Some((&history, &record))).unwrap();
+        old["edit"] = json!(3);
+        assert!(workspace.save(&store, &image, &old).unwrap_err().contains("EXTERNAL_EDIT_CONFLICT"));
+        let stale_record = json!({"stale":true});
+        assert!(workspace.save_with_history(&store, &image, &old, Some((&history, &stale_record))).is_err());
+        assert_eq!(crate::files::read_store(&history).unwrap(), Some(record));
+        assert_eq!(store.load(&image).unwrap().unwrap()["edit"], 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test] fn overlapping_gui_and_batch_exclude_agents_and_release_on_drop(){
         let root=std::env::temp_dir().join(format!("spk-workspace-{}",std::process::id()));
         let w=Workspace::new(root.clone());let g=w.enter().unwrap();let h=w.enter().unwrap();
@@ -83,10 +135,10 @@ fn revision(value:&Option<Value>)->String{
         let mut fresh=w.load(&store,&image).unwrap().unwrap(); // background read cannot rebase the old edit
         snapshot["edit"]=json!(3);
         assert!(w.save(&store,&image,&snapshot).unwrap_err().starts_with("EXTERNAL_EDIT_CONFLICT"));
-        assert_eq!(store.load(&image).unwrap()["edit"],2);
+        assert_eq!(store.load(&image).unwrap().unwrap()["edit"],2);
         fresh["edit"]=json!(4);w.save(&store,&image,&fresh).unwrap();
         fresh["edit"]=json!(5);w.save(&store,&image,&fresh).unwrap();
-        let final_value=store.load(&image).unwrap();assert_eq!(final_value["edit"],5);assert!(final_value.get("_spkRevision").is_none());
+        let final_value=store.load(&image).unwrap().unwrap();assert_eq!(final_value["edit"],5);assert!(final_value.get("_spkRevision").is_none());
         let _=std::fs::remove_dir_all(root);
     }
 }

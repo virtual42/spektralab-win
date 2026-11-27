@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <istream>
 #include <map>
 #include <string>
 #include <vector>
@@ -12,13 +13,15 @@ namespace spkhost {
 class TiffBytes {
 public:
     TiffBytes(const uint8_t* data, size_t size) : d_(data), n_(size) {}
+    TiffBytes(std::istream& file, size_t size) : file_(&file), n_(size) {}
     // Reads the header; false when the bytes are not classic TIFF.
     bool header(uint32_t& first_ifd);
     bool little() const { return little_; }
     uint16_t u16(size_t at) const;
     uint32_t u32(size_t at) const;
     bool in_range(size_t at, size_t len) const { return at <= n_ && len <= n_ - at; }
-    const uint8_t* data() const { return d_; }
+    // The returned view remains valid until the next read on this reader.
+    const uint8_t* view(size_t at, size_t length) const;
     size_t size() const { return n_; }
 
     struct Entry {
@@ -32,13 +35,16 @@ public:
 
     static size_t type_size(uint16_t type);
     // Values of an entry as numbers (BYTE/SHORT/LONG/RATIONAL/SRATIONAL/FLOAT/DOUBLE...).
-    bool numbers(const Ifd& ifd, uint16_t tag, std::vector<double>& out) const;
+    bool numbers(const Ifd& ifd, uint16_t tag, std::vector<double>& out, uint32_t limit = UINT32_MAX) const;
     bool number(const Ifd& ifd, uint16_t tag, double& out) const;
     bool text(const Ifd& ifd, uint16_t tag, std::string& out) const;
     bool bytes(const Ifd& ifd, uint16_t tag, std::vector<uint8_t>& out) const;
 
 private:
-    const uint8_t* d_;
+    const uint8_t* d_ = nullptr;
+    std::istream* file_ = nullptr;
+    mutable std::vector<uint8_t> window_;
+    mutable size_t window_start_ = 0;
     size_t n_;
     bool little_ = true;
 };
@@ -47,6 +53,7 @@ struct Metadata;
 // Fills make/model/lens/iso/shutter/aperture/focal/datetime/orientation from
 // IFD0 and its EXIF sub-IFD. Absent fields are left as they were.
 void read_exif_metadata(TiffBytes& tiff, uint32_t ifd0, Metadata& meta);
+void read_exif_metadata(TiffBytes& tiff, const TiffBytes::Ifd& root, Metadata& meta);
 // One bounded scalar/string value from LibRaw's EXIF callback or a parsed IFD.
 void capture_exif_value(Metadata& metadata, uint16_t tag, uint16_t type, uint32_t count,
                         bool little_endian, const uint8_t* data, size_t bytes);

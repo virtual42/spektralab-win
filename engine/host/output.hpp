@@ -63,6 +63,7 @@ bool icc_for(const std::string& engine_space, const std::filesystem::path& resou
 // The shooting data a written file carries (EXIF): what the frame came from,
 // never what it was before the host turned it upright (Orientation is 1).
 struct Exif {
+    double resolution_dpi = 0; // optional physical sheet density; zero retains existing writer defaults
     std::string make, model, lens, datetime_original;   // EXIF "YYYY:MM:DD HH:MM:SS"
     double iso = 0, shutter_s = 0, aperture = 0, focal_mm = 0;   // 0 = absent
     std::optional<double> exposure_program, exposure_bias_ev, focal_35mm;

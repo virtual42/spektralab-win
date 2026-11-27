@@ -47,6 +47,11 @@ export class StockCatalog {
     // Unknown or not-yet-loaded IDs must still reach the engine's own validation.
     return !f || !p || !!f.monochrome === !!p.monochrome;
   }
+  recommendedPaper(film: string): string | undefined {
+    if (this.isPositive(film)) return;
+    const paper = this.stock(film)?.targetPrint;
+    if (paper && this.stock(paper)?.stage === 'printing' && this.canPrint(film, paper)) return paper;
+  }
   /** Still first, then cine, as the Mac picker orders them; then by polarity. */
   filmGroups(): { title: 'Positive' | 'Negative' | 'Black & White'; films: Stock[] }[] {
     const ordered = [...this.films.filter((s) => s.use !== 'cine'), ...this.films.filter((s) => s.use === 'cine')];

@@ -60,7 +60,7 @@ Release build passed. Native-window automation was unavailable this round
   `--resources \\?\...\host\engine` and displayed the full Sony RAW. Selecting
   Provia 100F, Velvia 100, Ektachrome 100 and Kodachrome 64 automatically
   produced normal full previews and latitude results; no manual paper click.
-- Windows gates on RTX 5070 Ti: 16/16 CTests; typecheck and ESLint; 63 unit
+- Windows gates on Windows GPU: 16/16 CTests; typecheck and ESLint; 63 unit
   cases plus the separately enabled real-host crop/turn/grade/export case;
   7/7 Playwright cases (mock backend). Added regressions failed before the fix:
   21 native path checks, 11 session cases and the actual film-picker browser
@@ -120,11 +120,7 @@ What the finish-up pass added on top of the first pass below:
   and the white-balance neutral picker.
 - Rail width drag-resize, filmstrip reorder, straighten-by-line gesture,
   soft proof at file resolution, display-profile awareness.
-- Windows: run the installer on a real Windows box (WebView2 bootstrapper is
-  downloaded at install time — `downloadBootstrapper`; the embedded one
-  could not be fetched here: go.microsoft.com is refused by egress policy).
-  The MSVC path (`SPEKTRALAB_WIN_TOOLCHAIN=msvc`, cargo-xwin) is wired but
-  could not run here (aka.ms refused).
+- Windows: exercise both extracted portable ZIPs on a Windows GPU, including WebView2 startup, preview and export. See [the release procedure](docs/WINDOWS-RELEASES.md).
 - Code signing (none; the owner releases ad-hoc).
 - Performance on real GPUs: the full render is re-requested 400 ms after
   each edit settles; on lavapipe that is tens of seconds. Consider a lower
@@ -140,7 +136,7 @@ SPEKTRALAB_HOST_DIR=../build/host-linux-x64 npm run dev    # Tauri + real host
 npm run check                  # tsc + eslint + vitest
 (cd src-tauri && cargo test)
 node scripts/package.mjs linux # needs build/host-linux-x64
-node scripts/package.mjs windows [--host-dir D]  # NSIS; cross-builds on macOS (docs/WINDOWS-INSTALLER.md)
+node scripts/package.mjs windows --host-dir HOST --models MODELS  # standard + full portable ZIPs
 ```
 
 Linux runtime notes: under Xvfb the app needs `WEBKIT_DISABLE_DMABUF_RENDERER=1`
@@ -234,7 +230,7 @@ RGBA16 payload -> JS geometry/grade -> RGBA16 upload -> native encoders. At
 The current JS grade order also differs from Mac; a future GPU export port
 must validate grade/geometry/colour order, not just move code for speed.
 
-RTX 5070 Ti, 4688x7028 Sony ARW, default effects, no crop/Post-Dev/resize,
+Windows GPU, 4688x7028 Sony ARW, default effects, no crop/Post-Dev/resize,
 quality 100: one native-host + production filePixels measurement per format
 (open/decode excluded; no Tauri/WebView IPC in this harness):
 
@@ -257,9 +253,6 @@ pixels out of JS, then profile the encoders. Do not equate the historical
 780–870 ms film-render figure with end-to-end export. Full-size/default
 quality and colour transforms were not disabled to reach these numbers.
 
-Local evidence: D:/SpektraLab-win/validation/feedback-20261012 (red/green logs,
-RAW phase timings, interleaved exact-byte comparison, browser captures and
-release build logs). User workbook/photos are not distributed in the package.
 
 ### Import scope follow-up — 2026-10-12
 

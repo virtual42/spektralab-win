@@ -94,7 +94,7 @@ const entries = () => recent().children.filter((c) => fake.all.get(c.rid)?.kind 
 
 beforeEach(async () => {
   fake.reset();
-  settingsStore.getState().set('recentFolders', []);
+  forgetRecentFolders();
   await installMenu();
 });
 
@@ -103,6 +103,18 @@ describe('the native menu and its resources', () => {
     expect(fake.created()).toBeGreaterThan(40);
     expect(fake.live.size).toBe(fake.created());
     expect(recent().enabled).toBe(false);
+  });
+
+  it('leaves framing operations to the crop panel and keeps photo navigation in the native menu', () => {
+    const menu = installedMenu()!.menu as unknown as InstanceType<typeof fake.Menu>;
+    const top = menu.children as FakeSubmenu[];
+    expect(top.map(m => m.text)).not.toContain('&Crop');
+    const photo = top.find(m => m.text === 'F&rame')!;
+    const items = photo.children.map(c => fake.all.get(c.rid)?.text);
+    expect(items).toContain('Remove from Roll');
+    expect(items).toContain('Reveal Settings in File Manager');
+    for (const command of ['Rotate Left','Rotate Right','Flip Horizontally','Flip Vertically','Reset Crop'])
+      expect(items).not.toContain(command);
   });
 
   it('a folder change swaps the Open Recent entries and releases the old ones', async () => {

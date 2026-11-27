@@ -3,7 +3,7 @@
 // the C, M, Y pills and the dark K pill (资源 1, translated 252 pt down).
 // Rendered with rsvg-convert (librsvg2-bin) and composited with ImageMagick,
 // then handed to `tauri icon`, which writes every size Tauri bundles
-// (PNG, .ico for NSIS/Windows, .icns).
+// (PNG, .ico for the Windows executable, .icns).
 //
 //   node scripts/gen-icons.mjs        (writes src-tauri/icons/*)
 

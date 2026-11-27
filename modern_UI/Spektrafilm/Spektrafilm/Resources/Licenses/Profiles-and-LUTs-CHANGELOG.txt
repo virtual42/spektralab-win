@@ -9,13 +9,18 @@ Canonical source: https://github.com/andreavolpato/spektrafilm
 Licence:          CC BY-SA 4.0
 
 
-The 28 film and paper profiles  --  UNMODIFIED
-----------------------------------------------
+20 film profiles UNMODIFIED, 8 print profiles adapted by SpektraLab
+------------------------------------------------------------------
 
-`Resources/engine/profiles/*.json` are byte-for-byte copies of
-`src/spektrafilm/data/profiles/*.json` from the upstream project. Nothing in
-this application edits them; `engine/tools/bake_resources.py` copies them and
-`engine/src/core/profile.cpp` reads them.
+The 20 film profiles match Andrea Volpato's spektrafilm v0.3.3. For the
+eight print stocks, SpektraLab added a per-stock data.edr_tone_map to
+calibrate Extended Dynamic Range. All other profile fields match upstream.
+SpektraLab integrated these tables on 2026-09-17 in commit d04eccf. The
+adapted profiles retain their original attribution and CC BY-SA 4.0 licence.
+
+Affected print stocks: fujifilm_crystal_archive_typeii, kodak_2383,
+kodak_2393, kodak_ektacolor_edge, kodak_endura_premier, kodak_portra_endura,
+kodak_supra_endura and kodak_ultra_endura.
 
 
 The 8 baked print-preview LUTs  --  DERIVED

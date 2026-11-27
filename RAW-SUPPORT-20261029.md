@@ -10,7 +10,7 @@
 
 | 相机 | 文件类型与尺寸 | 已验证范围 | 证据时间 |
 |---|---|---|---|
-| 富士 GFX100RF | DSCF1220.RAF，11662 × 8746，约 102MP | compatible16 与 headroom；原图预览、默认胶片效果、full 计算、缓存后期调整；本轮未做导出 | 2026-10-29 最终修复包 |
+| 富士 GFX100RF | RAF，11662 × 8746，约 102MP | compatible16 与 headroom；原图预览、默认胶片效果、full 计算、缓存后期调整；本轮未做导出 | 2026-10-29 最终修复包 |
 | 索尼 α7C II / ILCE-7CM2 | ARW，4688 × 7028，约 33MP | 兼容解码、高光扩展、完整胶片处理和 TIFF 导出；已有像素参考对比 | 既往验收；本次未重新测试 Sony |
 
 以上是已有样本的实测结果，不代表这两台相机所有设置、压缩模式或所有文件均已覆盖。
@@ -53,7 +53,4 @@
 - [后端格式入口](engine/host/image_io.cpp)
 - [解码与压缩限制](engine/src/io/raw_decoder.cpp)
 - [GFX100RF 匹配实现](engine/src/io/raw_camera.hpp)
-- [本轮 102MP 验收](RAF-102MP-TEST-20261029.md)
-- Sony 原生 RAW 历史验收（本机验证存档：`validation/native-raw-phase3/REPORT.md`）
-- 高光扩展及 Nikon HE* 历史验收（本机验证存档：`validation/raw-headroom-phase4/REPORT.md`）
 - [RawSpeed 相机色彩数据](https://github.com/darktable-org/rawspeed/blob/develop/data/cameras.xml)

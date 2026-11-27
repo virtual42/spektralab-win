@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Input { float v[]; } src;
+layout(binding=1,std430) readonly buffer Planes { float v[]; } maskPlanes;
+layout(binding=2,std430) readonly buffer Controls { float v[]; } maskControls;
+layout(binding=3,std430) readonly buffer Meta { uint v[]; } m;
+layout(binding=4,std430) writeonly buffer Result { float v[]; } result;
+#include "spk_mask_sample.glsl"
+void main(){
+ uint i=gl_GlobalInvocationID.y*gl_NumWorkGroups.x*gl_WorkGroupSize.x+gl_GlobalInvocationID.x;if(i>=m.v[0]*m.v[1])return;
+ float d[11];maskDeltas((vec2(i%m.v[0],i/m.v[0]+m.v[3])+.5)/vec2(m.v[0],m.v[2]),d);
+ vec3 c=vec3(src.v[3u*i],src.v[3u*i+1u],src.v[3u*i+2u]);
+ float ev=d[0];
+ if(d[3]!=0.||d[4]!=0.){
+   // Input is linear ProPhoto RGB. Measure placement before applying this layer's exposure.
+   float stops=log2(max(dot(c,vec3(.28804,.71187,.00009)),1e-8)/.18);
+   ev+=.02*(d[3]*smoothstep(-.25,2.,stops)+d[4]*(1.-smoothstep(-2.,.25,stops)));
+ }
+ if(ev!=0.)c*=exp2(ev);
+ // Equal weights commute in exposure; colour filters add in cone-log space.
+ vec3 gain=vec3(0);vec2 uv=(vec2(i%m.v[0],i/m.v[0]+m.v[3])+.5)/vec2(m.v[0],m.v[2]);
+ for(uint j=0u;j<uint(maskControls.v[0]);++j){uint k=34u+16u*j;float weight=maskAt(j,uv);if(weight!=0.)gain+=weight*vec3(maskControls.v[k],maskControls.v[k+1u],maskControls.v[k+2u]);}
+ if(any(notEqual(gain,vec3(0)))) {
+   const mat3 cone=mat3(.5073572616,.1472324484,.0124397577,.5171122963,.823586093,.034567848,-.0298248472,.0301120176,.7861742848);
+   c=inverse(cone)*((cone*c)*exp(gain));
+ }
+ result.v[3u*i]=c.r;result.v[3u*i+1u]=c.g;result.v[3u*i+2u]=c.b;
+}

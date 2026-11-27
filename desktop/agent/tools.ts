@@ -1,9 +1,10 @@
 import { Refused } from './schema';
-export interface ToolArgs { path?:string; patch?:unknown; preview?:boolean; highlight?:number; shadow?:number; output?:string; long_edge?:number; recipe?:string; folder?:string }
+export interface ToolArgs { path?:string; patch?:unknown; request?:Record<string,unknown>; preview?:boolean; highlight?:number; shadow?:number; output?:string; long_edge?:number; recipe?:string; folder?:string }
 interface Property { type:string; minimum?:number; maximum?:number; description?:string }
 const path={type:'string',description:'Absolute path of an existing photograph or half-frame pair.'};
 const preview={type:'boolean',description:'Return a small preview (default true).'};
 export const tools=[
+  ['library_operation','library','Local catalogue/session API. request.op: recent, create, open, get, import, folder_add, sync, capture_one, asset_update, variant, node_add, node_update, asset_remove or relink. Mutations require explicit user intent. No original is deleted or overwritten. Supply absolute request.path for a .spkcatalog/.spksession package.',{request:{type:'object'}},['request']],
   ['get_schema','schema','Every editable field, range and read-only rule.',{},[]],
   ['list_stocks','stocks','Film and paper stock IDs.',{},[]],
   ['list_recipes','recipes','Saved export recipes.',{},[]],

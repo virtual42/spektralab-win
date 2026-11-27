@@ -3,6 +3,13 @@ if(NOT EXISTS "${SPEKTRALAB_INPUT_CODEC_PREFIX}/include/lcms2.h")
     message(FATAL_ERROR "Extra input codecs missing. Run engine/setup-input-codecs.py and set SPEKTRALAB_INPUT_CODEC_PREFIX.")
 endif()
 list(PREPEND CMAKE_PREFIX_PATH "${SPEKTRALAB_INPUT_CODEC_PREFIX}")
+# A reconfigured build must use the same pinned prefix for all imported
+# targets. find_package otherwise retains the previous codec installation.
+foreach(package Imath OpenEXR libheif)
+    if(IS_DIRECTORY "${SPEKTRALAB_INPUT_CODEC_PREFIX}/lib/cmake/${package}")
+        set(${package}_DIR "${SPEKTRALAB_INPUT_CODEC_PREFIX}/lib/cmake/${package}")
+    endif()
+endforeach()
 if(CMAKE_CROSSCOMPILING)
     # Root-only package searches otherwise re-root this staged installation
     # under the compiler sysroot, hiding OpenEXR and its Imath dependency.

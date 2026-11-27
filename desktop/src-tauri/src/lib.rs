@@ -3,6 +3,12 @@
 //! the session, the menus — is the TypeScript app in `desktop/src`.
 
 pub mod files;
+mod photo_info;
+pub mod library;
+pub mod capture_one;
+pub mod sqlite_read;
+pub mod storage;
+pub mod storage_paths;
 pub mod framing;
 pub mod host;
 pub mod pairs;
@@ -10,6 +16,7 @@ pub mod frame_cache;
 pub mod agent_files;
 pub mod workspace;
 pub mod diagnostics;
+mod models;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -109,15 +116,46 @@ fn expand_paths(paths: Vec<String>) -> Vec<files::Entry> {
 }
 
 #[tauri::command]
+async fn library_call(app: AppHandle, state: State<'_, AppState>, request: Value) -> Result<Value,String> {
+    let lease = state.workspace.enter()?;
+    let root = storage_paths::data(&app);
+    let sidecars = files::SidecarStore { dir: state.sidecars.dir.clone() };
+    tauri::async_runtime::spawn_blocking(move || { let _lease = lease; library::call(&root, &sidecars, &request) }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+async fn storage_status(app:AppHandle,catalog:Option<PathBuf>)->Result<Value,String>{
+    let root=storage_paths::data(&app);
+    tauri::async_runtime::spawn_blocking(move||storage::status(&root,catalog.as_deref())).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn storage_clear(app:AppHandle,state:State<'_,AppState>,category:String)->Result<u64,String>{
+    let lease=state.workspace.enter()?;let root=storage_paths::data(&app);
+    tauri::async_runtime::spawn_blocking(move||{let _lease=lease;storage::clear(&root,&category)}).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
 fn sidecar_load(state: State<'_, AppState>, image: String) -> Result<Option<Value>,String> {
     let _lease=state.workspace.enter()?;
     state.workspace.load(&state.sidecars,&PathBuf::from(image))
 }
 
+#[derive(serde::Deserialize)]
+struct LinkedHistory { name: String, value: Value }
+
 #[tauri::command]
-fn sidecar_save(state: State<'_, AppState>, image: String, sidecar: Value) -> Result<String, String> {
+fn sidecar_save(app: AppHandle, state: State<'_, AppState>, image: String, sidecar: Value, history: Option<LinkedHistory>) -> Result<String, String> {
     let _lease=state.workspace.enter()?;
-    state.workspace.save(&state.sidecars,&PathBuf::from(image), &sidecar).map(|p| p.display().to_string())
+    let image = PathBuf::from(image);
+    let written = if let Some(history) = history {
+        let key = history.name.strip_suffix(".json").ok_or("Invalid history name")?;
+        if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("Invalid history name".into()); }
+        let path = store_path(&app, "History", &history.name)?;
+        state.workspace.save_with_history(&state.sidecars, &image, &sidecar, Some((&path, &history.value)))?
+    } else {
+        state.workspace.save(&state.sidecars, &image, &sidecar)?
+    };
+    Ok(written.display().to_string())
 }
 
 #[tauri::command]
@@ -183,6 +221,15 @@ async fn frame_cache_read(state: State<'_, AppState>, key: String) -> Result<Res
 }
 
 #[tauri::command]
+async fn frame_cache_region(state: State<'_,AppState>,key:String,bounds:[f64;4])->Result<Response,String>{
+    let cache=Arc::clone(&state.frames);
+    tauri::async_runtime::spawn_blocking(move||{
+        let (metadata,payload)=match cache.region(&key,bounds)?{Some((m,p))=>(json!({"hit":true,"metadata":m}),p),None=>(json!({"hit":false}),Vec::new())};
+        Ok(Response::new(framing::encode(&metadata,&payload)))
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
 async fn frame_cache_write(state: State<'_, AppState>, request: Request<'_>) -> Result<bool,String> {
     let InvokeBody::Raw(bytes)=request.body()else{return Err("Frame cache requires a raw body".into())};
     let (header,payload)=framing::decode_one(bytes)?;
@@ -215,15 +262,34 @@ async fn frame_cache_clear(state: State<'_, AppState>) -> Result<(),String> {
 /// Small JSON documents the app keeps beside its sidecars (export recipes, a
 /// folder's order). `name` is a bare file name inside `<app data>/<area>/`.
 #[tauri::command]
+fn watermark_import(app: AppHandle, state: State<'_, AppState>, bytes: Vec<u8>) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let _lease = state.workspace.enter()?;
+    if bytes.len() < 24 || bytes.len() > 32 * 1024 * 1024 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return Err("Select a PNG smaller than 32 MB".into());
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    if width == 0 || height == 0 || width > 4096 || height > 4096 || u64::from(width) * u64::from(height) > 4 * 1024 * 1024 {
+        return Err("Watermark must be at most 4096 pixels per side and 4 megapixels".into());
+    }
+    let name = format!("{:x}.png", Sha256::digest(&bytes));
+    let path = store_path(&app, "Watermarks", &name)?;
+    if !path.exists() { files::write_atomic(&path, &bytes)?; }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 fn store_read(app: AppHandle, area: String, name: String) -> Result<Option<Value>, String> {
     let p = store_path(&app, &area, &name)?;
-    Ok(std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()))
+    if matches!(area.as_str(),"History"|"Looks"){files::read_edit_store(&p)}else{files::read_store(&p)}
 }
 
 #[tauri::command]
 fn store_write(app: AppHandle, state: State<'_, AppState>, area: String, name: String, value: Value) -> Result<(), String> {
     let _lease=state.workspace.enter()?;
     let p = store_path(&app, &area, &name)?;
+    if matches!(area.as_str(),"History"|"Looks"){return files::write_edit_store(&p,value);}
     files::write_atomic(&p, &serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?)
 }
 
@@ -233,7 +299,7 @@ fn workspace_begin(state: State<'_,AppState>)->Result<u64,String>{state.workspac
 fn workspace_end(state: State<'_,AppState>,token:u64)->Result<(),String>{state.workspace.end(token)}
 #[tauri::command]
 fn agent_changes(app:AppHandle)->Result<Value,String>{
-    let root=app.path().app_data_dir().map_err(|e|e.to_string())?;
+    let root=storage_paths::data(&app);
     Ok(std::fs::read(root.join("Agents/changed.json")).ok().filter(|b|b.len()<128*1024).and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or(Value::Null))
 }
 
@@ -242,7 +308,7 @@ fn store_path(app: &AppHandle, area: &str, name: &str) -> Result<PathBuf, String
     if !ok(area) || !ok(name) {
         return Err("bad store name".into());
     }
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join(area).join(name))
+    Ok(storage_paths::data(&app).join(area).join(name))
 }
 
 #[tauri::command]
@@ -269,7 +335,9 @@ fn take_launch_paths(state: State<'_, AppState>) -> Vec<String> {
 fn app_paths(app: AppHandle, state: State<'_, AppState>) -> Value {
     let p = app.path();
     json!({
-        "appData": p.app_data_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+        "appData": storage_paths::data(&app),
+        "portable": app.state::<storage_paths::StoragePaths>().portable,
+        "cache": app.state::<storage_paths::StoragePaths>().cache,
         "sidecars": state.sidecars.dir.display().to_string(),
         "logs": app.try_state::<diagnostics::Diagnostics>().map(|d|d.directory.display().to_string()).unwrap_or_default(),
         "home": p.home_dir().map(|d| d.display().to_string()).unwrap_or_default(),
@@ -288,7 +356,21 @@ fn file_args(argv: &[String]) -> Vec<String> {
         .collect()
 }
 
+#[tauri::command]
+async fn storage_import_legacy(app: AppHandle, state: State<'_, AppState>) -> Result<Value,String> {
+    let lease=state.workspace.enter()?;
+    let paths=app.state::<storage_paths::StoragePaths>().inner().clone();
+    if !paths.portable { return Err("This build already uses the user data directory".into()); }
+    tauri::async_runtime::spawn_blocking(move || {let _lease=lease; storage_paths::import_legacy(&paths.legacy,&paths.data)}).await.map_err(|e|e.to_string())?
+}
+
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    let portable = storage_paths::portable_directory().expect("Cannot read portable storage configuration");
+    if let Some(root)=&portable {
+        context.config_mut().identifier=storage_paths::instance_identifier(root,&context.config().identifier);
+        for window in &mut context.config_mut().app.windows { window.create=false; }
+    }
     let mut builder = tauri::Builder::default();
 
     // Single instance first, as the plugin requires: a second launch (a file
@@ -307,14 +389,18 @@ pub fn run() {
         }));
     }
 
+    if portable.is_none() {
+        builder=builder.plugin(tauri_plugin_window_state::Builder::default().build());
+    }
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
+            let paths=storage_paths::StoragePaths::initialize(&handle, portable.as_deref())?;
+            app.manage(paths.clone());
             diagnostics::initialize(&handle)?;
-            let sidecar_dir = app.path().app_data_dir()?.join("Sidecars");
+            let sidecar_dir = paths.data.join("Sidecars");
             let host = HostManager::new(handle.clone());
             let argv: Vec<String> = std::env::args().collect();
             app.manage(AppState {
@@ -322,17 +408,30 @@ pub fn run() {
                 sidecars: files::SidecarStore { dir: sidecar_dir },
                 launch_paths: Mutex::new(file_args(&argv)),
                 frames: Arc::new(frame_cache::FrameCache::new(
-                    app.path().app_cache_dir()?.join("Frames-v1"),
-                    app.path().app_data_dir()?.join("display-cache.json"),
+                    paths.cache.join("Frames-v1"),
+                    paths.data.join("display-cache.json"),
                 )),
                 cache_fingerprint: Arc::new(Mutex::new(None)),
-                workspace: workspace::Workspace::new(app.path().app_data_dir()?),
+                workspace: workspace::Workspace::new(paths.data.clone()),
             });
+            if paths.portable {
+                for config in &app.config().app.windows {
+                    let window=tauri::WebviewWindowBuilder::from_config(app,config)?
+                        .data_directory(paths.data.join("WebView2")).build()?;
+                    storage_paths::restore_window(&window, &paths.data);
+                }
+            }
             log::info!("SpektraLab {} starting on {}", app.package_info().version, std::env::consts::OS);
             tauri::async_runtime::spawn(async move { host.start().await });
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if window.label()=="main" {
+                    let paths=window.state::<storage_paths::StoragePaths>();
+                    if paths.portable {storage_paths::save_window(window, &paths.data);}
+                }
+            }
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
                     let host = Arc::clone(&window.state::<AppState>().host);
@@ -362,8 +461,9 @@ pub fn run() {
             pair_save,
             pair_list,
             pair_delete,
+            photo_info::photo_information,
             frame_cache_key,
-            frame_cache_read,
+            frame_cache_read, frame_cache_region,
             frame_cache_write,
             frame_cache_status,
             frame_cache_configure,
@@ -377,13 +477,21 @@ pub fn run() {
             agent_files::agent_rendering_set,
             agent_files::agent_cli_install,
             agent_files::agent_cli_uninstall,
+            watermark_import,
             store_read,
+            library_call,
+            storage_status,
+            storage_clear,
+            storage_import_legacy,
             store_write,
             take_launch_paths,
             path_exists,
             ensure_dir,
             app_paths,
+            models::model_status,
+            models::model_install,
+            models::model_cancel,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running SpektraLab");
 }

@@ -8,6 +8,7 @@
 // and `geometry.test.ts` + `surfaces.test.ts` pin that they agree — AGENTS.md
 // trap 33: every surface that shows the frame shows the canvas's frame.
 
+import { inverseMatrix, keystone, multiplyMatrix, project, type Matrix3 } from './perspective';
 import { clamp } from './params.ts';
 
 export interface Point {
@@ -36,21 +37,26 @@ export type CropAspect =
   | 'r2x3'
   | 'r4x3'
   | 'r3x4'
+  | 'r18x9' | 'r9x18'
   | 'r16x9'
   | 'r9x16'
   | 'r5x4'
   | 'r4x5'
   | 'r7x5'
-  | 'r5x7';
+  | 'r5x7'
+  | 'cinema' | 'cinemaPortrait' | 'custom' | 'customPortrait';
 
-export const CROP_ASPECT_PICKER: CropAspect[] = ['free', 'original', 'square', 'r3x2', 'r4x3', 'r16x9', 'r5x4', 'r7x5'];
+export const CROP_ASPECT_PICKER: CropAspect[] = ['free', 'original', 'square', 'r3x2', 'r4x3', 'r16x9', 'r18x9', 'r5x4', 'r7x5', 'cinema', 'custom'];
 
 const RATIOS: Partial<Record<CropAspect, number>> = {
+  cinema: 2.39,
+  cinemaPortrait: 1 / 2.39,
   square: 1,
   r3x2: 3 / 2,
   r2x3: 2 / 3,
   r4x3: 4 / 3,
   r3x4: 3 / 4,
+  r18x9: 2, r9x18: 0.5,
   r16x9: 16 / 9,
   r9x16: 9 / 16,
   r5x4: 5 / 4,
@@ -59,6 +65,8 @@ const RATIOS: Partial<Record<CropAspect, number>> = {
   r5x7: 5 / 7,
 };
 const TRANSPOSE: Record<CropAspect, CropAspect> = {
+  cinema: 'cinemaPortrait', cinemaPortrait: 'cinema',
+  custom: 'customPortrait', customPortrait: 'custom',
   free: 'free',
   square: 'square',
   original: 'originalPortrait',
@@ -67,6 +75,7 @@ const TRANSPOSE: Record<CropAspect, CropAspect> = {
   r2x3: 'r3x2',
   r4x3: 'r3x4',
   r3x4: 'r4x3',
+  r18x9: 'r9x18', r9x18: 'r18x9',
   r16x9: 'r9x16',
   r9x16: 'r16x9',
   r5x4: 'r4x5',
@@ -77,6 +86,8 @@ const TRANSPOSE: Record<CropAspect, CropAspect> = {
 
 export function aspectLabel(a: CropAspect): string {
   switch (a) {
+    case 'cinema': case 'cinemaPortrait': return '2.39:1';
+    case 'custom': case 'customPortrait': return 'Custom';
     case 'free':
       return 'Free';
     case 'original':
@@ -90,6 +101,7 @@ export function aspectLabel(a: CropAspect): string {
     case 'r4x3':
     case 'r3x4':
       return '4:3';
+    case 'r18x9': case 'r9x18': return '18:9';
     case 'r16x9':
     case 'r9x16':
       return '16:9';
@@ -103,7 +115,7 @@ export function aspectLabel(a: CropAspect): string {
 }
 export const aspectTransposed = (a: CropAspect) => TRANSPOSE[a];
 export const aspectIsPortrait = (a: CropAspect) =>
-  ['originalPortrait', 'r2x3', 'r3x4', 'r9x16', 'r4x5', 'r5x7'].includes(a);
+  ['originalPortrait', 'r2x3', 'r3x4', 'r9x16', 'r9x18', 'r4x5', 'r5x7', 'cinemaPortrait', 'customPortrait'].includes(a);
 export const aspectCanonical = (a: CropAspect) => (aspectIsPortrait(a) ? TRANSPOSE[a] : a);
 export const aspectHasOrientation = (a: CropAspect) => a !== 'free' && a !== 'square';
 export function aspectRatio(a: CropAspect, sourceAspect: number): number | null {
@@ -113,6 +125,9 @@ export function aspectRatio(a: CropAspect, sourceAspect: number): number | null 
 }
 
 export interface Geometry {
+  printCrop?: Geometry;
+  vertical?: number;
+  horizontal?: number;
   crop: CropRect;
   angle: number;
   quarterTurns: number;
@@ -121,7 +136,10 @@ export interface Geometry {
   aspect: CropAspect;
   /** The crop's size before a straighten shrank it (Swift: CGSize as [w, h]). */
   intendedSize?: Size | null;
+  /** Framing chosen by the person before fitting a ratio or angle. */
+  aspectBase?: CropRect;
   lockedRatio?: number | null;
+  customAspect?: [number, number];
 }
 
 export const GEOMETRY_DEFAULT: Geometry = {
@@ -130,7 +148,7 @@ export const GEOMETRY_DEFAULT: Geometry = {
   quarterTurns: 0,
   flipH: false,
   flipV: false,
-  aspect: 'free',
+  aspect: 'original',
   intendedSize: null,
   lockedRatio: null,
 };
@@ -140,7 +158,7 @@ export const MIN_SIDE = 16;
 
 const mod4 = (n: number) => ((Math.round(n) % 4) + 4) % 4;
 
-export const isIdentity = (g: Geometry) =>
+export const isIdentity = (g: Geometry): boolean =>
   g.crop.x === 0 &&
   g.crop.y === 0 &&
   g.crop.width === 1 &&
@@ -148,23 +166,30 @@ export const isIdentity = (g: Geometry) =>
   g.angle === 0 &&
   mod4(g.quarterTurns) === 0 &&
   !g.flipH &&
-  !g.flipV;
+  !g.flipV && !g.vertical && !g.horizontal && (!g.printCrop || isIdentity(g.printCrop));
 
 export const centre = (g: Geometry): Point => ({ x: g.crop.x + g.crop.width / 2, y: g.crop.y + g.crop.height / 2 });
 
 export function lockRatio(g: Geometry, sourceAspect: number): number | null {
-  return g.lockedRatio ?? aspectRatio(g.aspect, sourceAspect);
+  if (g.lockedRatio != null) return g.lockedRatio;
+  if (g.customAspect && aspectCanonical(g.aspect) === 'custom') {
+    const [width, height] = g.customAspect;
+    return g.aspect === 'customPortrait' ? height / width : width / height;
+  }
+  return aspectRatio(g.aspect, sourceAspect);
 }
 
 /** The output's pixel size for a source of `image` pixels. */
 export function outputSize(g: Geometry, image: Size): Size {
   const w = Math.max(Math.round(g.crop.width * image.width), 1);
   const h = Math.max(Math.round(g.crop.height * image.height), 1);
-  return mod4(g.quarterTurns) % 2 === 0 ? { width: w, height: h } : { width: h, height: w };
+  const size = mod4(g.quarterTurns) % 2 === 0 ? { width: w, height: h } : { width: h, height: w };
+  return g.printCrop ? outputSize(g.printCrop, size) : size;
 }
 
 /** Output uv (0…1, top-left) → source uv. The one map (trap 33). */
 export function sourcePoint(g: Geometry, p: Point, image: Size): Point {
+  if(g.printCrop)p=sourcePoint(g.printCrop,p,outputSize({...g,printCrop:undefined},image));
   let u = { x: p.x, y: p.y };
   if (g.flipH) u.x = 1 - u.x;
   if (g.flipV) u.y = 1 - u.y;
@@ -187,11 +212,13 @@ export function sourcePoint(g: Geometry, p: Point, image: Size): Point {
   const ca = Math.cos(a);
   const sa = Math.sin(a);
   const c = centre(g);
-  return { x: c.x + (px * ca - py * sa) / w, y: c.y + (px * sa + py * ca) / h };
+  const corrected = { x: c.x + (px * ca - py * sa) / w, y: c.y + (px * sa + py * ca) / h };
+  return g.vertical || g.horizontal ? project(keystone(g.vertical ?? 0, g.horizontal ?? 0, image), corrected) : corrected;
 }
 
 /** Source uv → output uv; the inverse of `sourcePoint`. */
 export function outputPoint(g: Geometry, p: Point, image: Size): Point {
+  if(g.vertical||g.horizontal)p=project(inverseMatrix(keystone(g.vertical??0,g.horizontal??0,image)),p);
   const w = Math.max(image.width, 1);
   const h = Math.max(image.height, 1);
   const c = centre(g);
@@ -216,7 +243,7 @@ export function outputPoint(g: Geometry, p: Point, image: Size): Point {
   }
   if (g.flipH) u.x = 1 - u.x;
   if (g.flipV) u.y = 1 - u.y;
-  return u;
+  return g.printCrop ? outputPoint(g.printCrop,u,outputSize({...g,printCrop:undefined},image)):u;
 }
 
 /**
@@ -237,8 +264,20 @@ export function outputToSourceTransform(g: Geometry, image: Size): [number, numb
   return [(ex.x - o.x) / out.width, (ex.y - o.y) / out.width, (ey.x - o.x) / out.height, (ey.y - o.y) / out.height, o.x, o.y];
 }
 
+/** Full output UV → original UV as a homogeneous map, including both crops. */
+export function sourceMatrix(g: Geometry, image: Size): Matrix3 {
+  const affine={...g,vertical:0,horizontal:0,printCrop:undefined};
+  const o=sourcePoint(affine,{x:0,y:0},image),x=sourcePoint(affine,{x:1,y:0},image),y=sourcePoint(affine,{x:0,y:1},image);
+  let matrix=multiplyMatrix(keystone(g.vertical??0,g.horizontal??0,image),[x.x-o.x,y.x-o.x,o.x,x.y-o.y,y.y-o.y,o.y,0,0,1]);
+  if(g.printCrop)matrix=multiplyMatrix(matrix,sourceMatrix(g.printCrop,outputSize({...g,printCrop:undefined},image)));
+  return matrix;
+}
+
 /** The shader's uniform block (`GeometryUniform` in Shaders.metal). */
 export interface GeometryUniform {
+  perspective: Matrix3;
+  fullMap: Matrix3;
+  projective: boolean;
   centre: [number, number];
   halfExtent: [number, number];
   cosSin: [number, number];
@@ -254,6 +293,8 @@ export function uniform(g: Geometry, image: Size): GeometryUniform {
   const a = (g.angle * Math.PI) / 180;
   const c = centre(g);
   return {
+    fullMap: sourceMatrix(g,image), projective: !!(g.vertical||g.horizontal||g.printCrop),
+    perspective: keystone(g.vertical ?? 0, g.horizontal ?? 0, image),
     centre: [c.x, c.y],
     halfExtent: [g.crop.width / 2, g.crop.height / 2],
     cosSin: [Math.cos(a), Math.sin(a)],
@@ -267,6 +308,7 @@ export function uniform(g: Geometry, image: Size): GeometryUniform {
 /** `geometryMap` in the shader, transliterated: what the GLSL must equal. */
 export function shaderMap(u: GeometryUniform, uv: Point): Point {
   if (!u.active) return uv;
+  if(u.projective)return project(u.fullMap,uv);
   let p = { ...uv };
   if (u.flips & 1) p.x = 1 - p.x;
   if (u.flips & 2) p.y = 1 - p.y;
@@ -285,7 +327,7 @@ export function shaderMap(u: GeometryUniform, uv: Point): Point {
   const py = (p.y - 0.5) * 2 * u.halfExtent[1] * u.pixelRatio[1];
   const rx = px * u.cosSin[0] - py * u.cosSin[1];
   const ry = px * u.cosSin[1] + py * u.cosSin[0];
-  return { x: u.centre[0] + rx, y: u.centre[1] + ry * u.pixelRatio[0] };
+  return project(u.perspective, { x: u.centre[0] + rx, y: u.centre[1] + ry * u.pixelRatio[0] });
 }
 
 // ---------------------------------------------------------------- editing
@@ -307,7 +349,8 @@ export function corners(g: Geometry, image: Size): Point[] {
   ].map(([sx, sy]) => {
     const px = sx! * hw;
     const py = sy! * hh;
-    return { x: c.x + (px * ca - py * sa) / w, y: c.y + (px * sa + py * ca) / h };
+    const corrected = { x: c.x + (px * ca - py * sa) / w, y: c.y + (px * sa + py * ca) / h };
+  return g.vertical || g.horizontal ? project(keystone(g.vertical ?? 0, g.horizontal ?? 0, image), corrected) : corrected;
   });
 }
 
@@ -411,9 +454,20 @@ export function moved(g: Geometry, delta: Point, image: Size): Geometry {
   const c = centre(g);
   const x = cl(c.x + delta.x, hx, c.x);
   const y = cl(c.y + delta.y, hy, c.y);
-  return { ...g, crop: { ...g.crop, x: x - g.crop.width / 2, y: y - g.crop.height / 2 } };
+  const crop = { ...g.crop, x: x - g.crop.width / 2, y: y - g.crop.height / 2 };
+  return { ...g, crop, aspectBase: crop };
 }
 
+/** Clockwise display angle, including quarter turns and fine straightening. */
+export function rotationDegrees(g: Geometry): number {
+  const total = mod4(g.quarterTurns) * 90 - g.angle;
+  return Math.round((((total+180)%360+360)%360-180)*10)/10;
+}
+export function withRotationDegrees(g: Geometry, degrees: number, image: Size): Geometry {
+  const total = Math.round(clamp(degrees, -180, 180) * 10) / 10;
+  const quarters = Math.round(total / 90);
+  return straightened({ ...g, quarterTurns: mod4(quarters) }, quarters * 90 - total, image);
+}
 export function turned(g: Geometry, steps: number): Geometry {
   return { ...g, quarterTurns: mod4(g.quarterTurns + steps) };
 }
@@ -444,7 +498,11 @@ export function constrained(g: Geometry, image: Size, anchor: Point = { x: 0.5, 
 }
 
 export function withAspect(g: Geometry, aspect: CropAspect, image: Size): Geometry {
-  return constrained({ ...g, aspect, lockedRatio: null }, image);
+  const base = g.aspectBase ?? (g.angle && !g.intendedSize
+    ? straightened(g, 0, image).crop : g.crop);
+  if (aspect === 'free') return { ...g, aspect, lockedRatio: null, aspectBase: base };
+  const fittedRatio = constrained({ ...g, crop: base, angle: 0, aspect, lockedRatio: null }, image);
+  return { ...straightened(fittedRatio, g.angle, image), aspectBase: base };
 }
 
 export type CropHandle = 'topLeft' | 'top' | 'topRight' | 'right' | 'bottomRight' | 'bottom' | 'bottomLeft' | 'left' | 'body';
@@ -476,6 +534,25 @@ function rotate(p: Point, pivot: Point, degrees: number, image: Size): Point {
 export const unrotated = (g: Geometry, p: Point, image: Size) => rotate(p, centre(g), -g.angle, image);
 export const rotated = (g: Geometry, p: Point, image: Size) => rotate(p, centre(g), g.angle, image);
 
+/** View-only geometry for working on one crop. Fit the whole transformed
+ * photograph, including areas outside the selected frame. Its bounds do not
+ * depend on the current handles, so dragging a handle leaves the photo still. */
+export function cropEditGeometry(g: Geometry, image: Size): Geometry {
+  const edit: Geometry = { ...GEOMETRY_DEFAULT, angle: g.angle, quarterTurns: g.quarterTurns,
+    flipH: g.flipH, flipV: g.flipV, vertical: g.vertical, horizontal: g.horizontal };
+  if (!g.angle && !g.vertical && !g.horizontal) return edit;
+
+  const undoPerspective = inverseMatrix(keystone(g.vertical ?? 0, g.horizontal ?? 0, image));
+  const vertices = [{x:0,y:0}, {x:1,y:0}, {x:1,y:1}, {x:0,y:1}]
+    .map(p => unrotated(edit, project(undoPerspective, p), image));
+  const xs = vertices.map(p => p.x), ys = vertices.map(p => p.y);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  const width = right - left, height = bottom - top;
+  // Geometry stores the centre in source axes and the extents in crop axes.
+  const c = rotated(edit, {x:(left + right)/2, y:(top + bottom)/2}, image);
+  return { ...edit, crop: {x:c.x - width/2, y:c.y - height/2, width, height} };
+}
+
 /** The handle under a source point, with a tolerance in source pixels. */
 export function handleAt(g: Geometry, p: Point, image: Size, tolerance: number): CropHandle | null {
   const w = Math.max(image.width, 1);
@@ -498,7 +575,7 @@ export function handleAt(g: Geometry, p: Point, image: Size, tolerance: number):
   return inside ? 'body' : null;
 }
 
-/** Drag a handle to a source point; the crop stays inside the frame. */
+/** Resize using a point in the crop’s unrotated axes; keep its opposite handle anchored. */
 export function resized(g: Geometry, handle: CropHandle, point: Point, image: Size): Geometry {
   const w = Math.max(image.width, 1);
   const h = Math.max(image.height, 1);
@@ -550,7 +627,7 @@ export function resized(g: Geometry, handle: CropHandle, point: Point, image: Si
   };
   const target = { x: clamp(point.x, 0, 1), y: clamp(point.y, 0, 1) };
   const want = asked(target);
-  if (fits(want, image)) return rememberingSize(want);
+  if (fits(want, image)) return { ...rememberingSize(want), aspectBase: want.crop };
   const furthest = (start: Point, end: Point): Point => {
     const at = (t: number) => ({ x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t });
     let lo = 0;
@@ -564,7 +641,7 @@ export function resized(g: Geometry, handle: CropHandle, point: Point, image: Si
   };
   // The last step back into the frame: a lock's float rounding can leave the
   // start of the search a hair outside it (Swift has the same edge).
-  const settle = (g1: Geometry) => rememberingSize(fits(g1, image) ? g1 : fitted(g1, image));
+  const settle = (g1: Geometry) => { const next=rememberingSize(fits(g1,image)?g1:fitted(g1,image)); return {...next,aspectBase:next.crop}; };
   if (ratio == null) {
     const x = furthest(from, { x: target.x, y: from.y });
     const p = furthest(x, { x: x.x, y: target.y });
@@ -587,7 +664,7 @@ export function straightenAngle(a: Point, b: Point, image: Size): number | null 
 }
 
 /** Decode a sidecar's `geometry` (Swift CGSize is `[w, h]`). */
-export function decodeGeometry(raw: unknown): Geometry {
+export function decodeGeometry(raw: unknown, depth = 0): Geometry {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const c = o.crop && typeof o.crop === 'object' ? (o.crop as Record<string, unknown>) : {};
   const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -597,13 +674,20 @@ export function decodeGeometry(raw: unknown): Geometry {
       : null;
   return {
     crop: { x: num(c.x, 0), y: num(c.y, 0), width: num(c.width, 1), height: num(c.height, 1) },
+    ...(depth===0 && o.printCrop && typeof o.printCrop==='object' ? { printCrop: decodeGeometry(o.printCrop,1) } : {}),
+    ...(num(o.vertical,0) ? { vertical: clamp(num(o.vertical,0),-30,30) } : {}),
+    ...(num(o.horizontal,0) ? { horizontal: clamp(num(o.horizontal,0),-30,30) } : {}),
     angle: num(o.angle, 0),
     quarterTurns: mod4(num(o.quarterTurns, 0)),
     flipH: o.flipH === true,
     flipV: o.flipV === true,
-    aspect: typeof o.aspect === 'string' && o.aspect in TRANSPOSE ? (o.aspect as CropAspect) : 'free',
+    aspect: typeof o.aspect === 'string' && Object.hasOwn(TRANSPOSE, o.aspect) ? (o.aspect as CropAspect) : GEOMETRY_DEFAULT.aspect,
     intendedSize: size(o.intendedSize),
-    lockedRatio: typeof o.lockedRatio === 'number' ? o.lockedRatio : null,
+    ...(Array.isArray(o.aspectBase) && o.aspectBase.length === 4 && o.aspectBase.every(v=>typeof v==='number' && Number.isFinite(v)) && o.aspectBase[2]>0 && o.aspectBase[3]>0
+      ? {aspectBase:{x:o.aspectBase[0],y:o.aspectBase[1],width:o.aspectBase[2],height:o.aspectBase[3]}} : {}),
+    lockedRatio: typeof o.lockedRatio === 'number' && Number.isFinite(o.lockedRatio) && o.lockedRatio > 0 ? o.lockedRatio : null,
+    ...(Array.isArray(o.customAspect) && o.customAspect.length === 2 && o.customAspect.every(n => typeof n === 'number' && Number.isFinite(n) && n > 0)
+      ? { customAspect: [o.customAspect[0], o.customAspect[1]] as [number, number] } : {}),
   };
 }
 
@@ -617,6 +701,12 @@ export function encodeGeometry(g: Geometry): Record<string, unknown> {
     flipV: g.flipV,
     aspect: g.aspect,
   };
+  if (g.customAspect && aspectCanonical(g.aspect) === 'custom') out.customAspect = g.customAspect;
+  // Even a full-frame crop can carry an explicit Free lock or a framing base.
+  if (g.printCrop) out.printCrop = encodeGeometry(g.printCrop);
+  if(g.vertical)out.vertical=g.vertical;
+  if(g.horizontal)out.horizontal=g.horizontal;
+  if(g.aspectBase)out.aspectBase=[g.aspectBase.x,g.aspectBase.y,g.aspectBase.width,g.aspectBase.height];
   if (g.intendedSize) out.intendedSize = [g.intendedSize.width, g.intendedSize.height];
   if (g.lockedRatio != null) out.lockedRatio = g.lockedRatio;
   return out;

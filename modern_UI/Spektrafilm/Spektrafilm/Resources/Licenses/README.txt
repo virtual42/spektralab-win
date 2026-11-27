@@ -1,13 +1,14 @@
 Licences and credits
 ====================
 
-SpektraLab is free software. This directory carries the full text of every
-licence the application is distributed under, because a binary that ships
-without them is not licensed to be shipped.
+SpektraLab is free software. This directory contains the application licence,
+the terms for the original profiles and derived LUTs, and their credits.
 
   SpektraLab-GPL-3.0.txt
-      The application and the C++ render engine, GPL-3.0-or-later. You have
-      the right to the corresponding source code of this application:
+      The application and the C++ render engine use GPL-3.0-or-later.
+      Windows port and corresponding source from each Windows release:
+      https://github.com/virtual42/spektralab-win/releases
+      Original macOS desktop application and native engine:
       https://github.com/JamesQiu2005/SpektraLab
 
   Profiles-and-LUTs-CC-BY-SA-4.0.txt
@@ -18,16 +19,12 @@ without them is not licensed to be shipped.
       project, and preserve that licence.
 
   Profiles-and-LUTs-CHANGELOG.txt
-      What this application did and did not change about them. The profiles
-      are unmodified; the LUTs are derivatives, and this says how they were
-      made.
+      Describes SpektraLab's EDR additions to eight print profiles and how
+      the eight print-preview LUTs were derived from the original materials.
 
   metal-cpp-Apache-2.0.txt
-      metal-cpp, Apple's C++ bindings for Metal, Apache-2.0, compiled into
-      the binary.
+      Apple's C++ bindings for Metal, used by the macOS engine, Apache-2.0.
 
-Two projects, two links, and they are not interchangeable. SpektraLab is a
-native macOS application and a C++ render engine, and the first link above is
-where its source is. The film simulation, the measured profiles and the
-print+scan model are Andrea Volpato's spektrafilm, and the second link is
-where that lives. SpektraLab is not affiliated with or endorsed by it.
+Andrea Volpato developed the spectral simulation and its original material
+profiles. Hanze Qiu's SpektraLab contributed the native engine and Mac app.
+The Windows port runs the native pipeline on Vulkan.

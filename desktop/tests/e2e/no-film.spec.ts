@@ -65,6 +65,7 @@ test('an old host refuses a saved bypass and selecting a film recovers normal re
 test('half-frame pairs cannot enable film bypass', async ({ page }) => {
   await page.goto('/?open=&allFeatures=1'); await full(page);
   await page.locator('.thumb').nth(1).click({ modifiers: ['Control'] });
+  await page.getByTestId('compose-button').click();
   await page.getByTestId('make-pair').click(); await full(page);
   await expect(await menu(page)).toBeDisabled();
   expect((await snapshot(page)).noFilm).toBe(false);

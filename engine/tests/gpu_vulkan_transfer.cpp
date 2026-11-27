@@ -67,6 +67,14 @@ bool check_ranges(Gpu* gpu, std::string& error) {
         !read_test_buffer(gpu, dst, got, error) ||
         !require(got == expected, "disjoint, identical, or zero-length copy is incorrect", error)) return false;
 
+    // The spill path packs vertical strips, with different source and destination
+    // pitches. Check the untouched bytes between rows as well as the copied data.
+    if (!gpu->copy_rows(dst.get(), 3 * 4, 5 * 4, src.get(), 0, 4 * 4, 2 * 4, 3, error)) return false;
+    for (size_t row = 0; row < 3; ++row)
+        std::copy_n(input.begin() + row * 4, 2, expected.begin() + 3 + row * 5);
+    if (!read_test_buffer(gpu, dst, got, error) ||
+        !require(got == expected, "rectangular transfer changed padding or missed a row", error)) return false;
+
     const auto slice_before_rejections = slice;
     size_t rejected = 0;
     auto reject = [&](const char* label, auto operation) {
@@ -79,6 +87,13 @@ bool check_ranges(Gpu* gpu, std::string& error) {
         return true;
     };
     const size_t huge_aligned = std::numeric_limits<size_t>::max() & ~size_t(3);
+#ifdef _WIN32
+    // Vulkan submits the rectangle in one command. Reject the whole operation
+    // before touching the destination when even its last source row is invalid.
+    if (!reject("last scanline overrun", [&](auto& e) {
+            return gpu->copy_rows(dst.get(), 0, 4, src.get(), src_bytes - 4, 8, 4, 2, e);
+        })) return false;
+#endif
     if (!reject("null copy destination", [&](auto& e) { return gpu->copy(nullptr, 0, src.get(), 0, 4, e); }) ||
         !reject("null copy source", [&](auto& e) { return gpu->copy(dst.get(), 0, nullptr, 0, 4, e); }) ||
         !reject("destination offset alignment", [&](auto& e) { return gpu->copy(dst.get(), 2, src.get(), 0, 4, e); }) ||
@@ -132,6 +147,22 @@ bool check_compute_transfers(Gpu* gpu, std::string& error) {
         if (!require(got[i] == input[i] * 4, "compute/copy/compute/read dependency failed", error)) return false;
     std::puts("transfer dependencies: upload -> compute -> copy -> compute -> read passed");
     return true;
+}
+
+bool check_scanline_pool(Gpu* gpu, std::string& error) {
+    gpu->trim_pool(0);
+    const auto before = gpu->pool_stats().audit.allocations;
+    // Whole rows of alternating landscape and portrait sources rarely round to
+    // exactly 16 MiB. The fourth sweep must not start allocating per band.
+    for (size_t gap : {12288u, 8192u, 4096u, 1024u, 256u, 0u}) {
+        std::array<BufferRef, 3> tiles;
+        for (auto& tile : tiles) {
+            tile = gpu->alloc_scanline_tile((16u << 20) - gap, error);
+            if (!tile) return false;
+        }
+    }
+    return require(gpu->pool_stats().audit.allocations - before == 3,
+                   "scanline working set grew when only the row length changed", error);
 }
 
 bool check_pool_lifetimes(Gpu* gpu, std::string& error) {
@@ -253,6 +284,7 @@ bool check_persistent_promotion(Gpu* gpu, const std::string& shader_dir, std::st
     BufferRef cached = std::move(original);
     if (!require(!original && cached.get() == identity, "moving the promoted handle changed ownership", error)) return false;
     BufferRef retained = cached;
+    gpu->recycle_promoted(cached.get());  // A reader still owns this plane.
     cached.reset();
     if (!read_test_buffer(gpu, retained, got, error) ||
         !require(got == expected && gpu->pool_stats().persistent_bytes == baseline.persistent_bytes + bytes,
@@ -264,6 +296,19 @@ bool check_persistent_promotion(Gpu* gpu, const std::string& shader_dir, std::st
                  released.audit.over_releases == baseline.audit.over_releases &&
                  released.audit.live_underflows == baseline.audit.live_underflows,
                  "final promoted release did not restore the ownership ledger", error)) return false;
+
+    auto next = gpu->alloc(bytes, error);
+    if (!next || !gpu->try_promote_persistent(next.get(), bytes)) return false;
+    auto* recycled = next.get();
+    gpu->recycle_promoted(recycled);
+    next.reset();
+    const auto ready = gpu->pool_stats();
+    next = gpu->alloc(bytes, error);
+    if (!require(next.get() == recycled && ready.persistent_bytes == baseline.persistent_bytes &&
+                 gpu->pool_stats().audit.allocations == ready.audit.allocations,
+                 "discarding an exclusive promoted plane did not recycle its storage", error)) return false;
+    next.reset();
+    gpu->trim_pool(0);
 
     // Capacity and current borrower size are separate checks: neither a small
     // view of a larger block nor a claim of the larger size may pin that block.
@@ -522,18 +567,18 @@ bool check_phase_trim(Gpu* gpu, std::string& error) {
     return true;
 }
 
-class StagingOverride {
+class EnvironmentOverride {
 public:
-    explicit StagingOverride(const char* value) {
+    EnvironmentOverride(const char* name, const char* value) : name(name) {
         const char* previous = std::getenv(name);
         present_ = previous != nullptr;
         if (previous) previous_ = previous;
         set(value);
     }
-    ~StagingOverride() { set(present_ ? previous_.c_str() : nullptr); }
+    ~EnvironmentOverride() { set(present_ ? previous_.c_str() : nullptr); }
 private:
-    static constexpr const char* name = "SPEKTRAFILM_VULKAN_STAGING_BYTES";
-    static void set(const char* value) {
+    const char* name;
+    void set(const char* value) const {
 #ifdef _WIN32
         _putenv_s(name, value ? value : "");
 #else
@@ -545,10 +590,39 @@ private:
     bool present_ = false;
 };
 
+#ifdef _WIN32
+bool check_pressure_working_set(Gpu* gpu, std::string& error) {
+    EnvironmentOverride reserve("SPEKTRAFILM_TEST_COMMIT_RESERVE_GIB", "64");
+    constexpr size_t plane_bytes = 52u << 20;
+    const size_t band_bytes = gpu->pressure_band_bytes(plane_bytes);
+    if (!band_bytes) {
+        std::puts("transfer pressure: no imported-memory pressure on this adapter");
+        return true;
+    }
+    gpu->trim_pool(0);
+    auto plane = gpu->alloc(plane_bytes, error);
+    if (!plane) return false;
+    if (!gpu->uses_host_pages(plane.get())) {
+        std::puts("transfer pressure: system and device budgets still fit the full plane");
+        return true;
+    }
+    plane.reset();
+    // The previous allocator reused this 52 MiB imported plane for both a
+    // working band and its uniforms, sending every shader access across PCIe.
+    auto band = gpu->alloc(band_bytes, error);
+    const uint32_t coeff[] = {1, 2, 3};
+    auto table = gpu->upload(coeff, sizeof(coeff), error);
+    if (!band || !table || !require(!gpu->uses_host_pages(band.get()) && !gpu->uses_host_pages(table.get()),
+                                    "film band or coefficient table inherited imported storage", error)) return false;
+    std::puts("transfer pressure: spilled image with resident strip and coefficients passed");
+    return true;
+}
+#endif
+
 bool check_chunked_transfers(const std::string& shader_dir, std::string& error) {
     for (const char* invalid : {"0", "3", "65537", "67108868", "-4", "4garbage",
                                 "184467440737095516160"}) {
-        StagingOverride override(invalid);
+        EnvironmentOverride override("SPEKTRAFILM_VULKAN_STAGING_BYTES", invalid);
         std::string why;
         std::unique_ptr<Gpu> rejected(Gpu::create_vulkan(shader_dir, why));
         if (!require(!rejected && why.find("SPEKTRAFILM_VULKAN_STAGING_BYTES") != std::string::npos,
@@ -557,7 +631,7 @@ bool check_chunked_transfers(const std::string& shader_dir, std::string& error) 
     // Deliberately not a power of two: complete device words need not end on
     // a nonCoherentAtomSize boundary; mapped_range must round safely itself.
     constexpr size_t cap = 1024 * 1024 + 4;
-    StagingOverride override("1048580");
+    EnvironmentOverride override("SPEKTRAFILM_VULKAN_STAGING_BYTES", "1048580");
     std::unique_ptr<Gpu> gpu(Gpu::create_vulkan(shader_dir, error));
     if (!gpu) return false;
     // Two complete chunks and a short last one. The offset read crosses both
@@ -622,7 +696,10 @@ int main(int argc, char** argv) {
     if (!gpu) { std::fprintf(stderr, "Vulkan device: %s\n", error.c_str()); return 1; }
     std::printf("Vulkan device: %s\n", gpu->device_name().c_str());
     if (!check_ranges(gpu.get(), error) || !check_compute_transfers(gpu.get(), error) ||
-        !check_pool_lifetimes(gpu.get(), error) ||
+#ifdef _WIN32
+        !check_pressure_working_set(gpu.get(), error) ||
+#endif
+        !check_scanline_pool(gpu.get(), error) || !check_pool_lifetimes(gpu.get(), error) ||
         !check_persistent_promotion(gpu.get(), std::string(argv[1]) + "/vulkan", error) ||
         !check_incompatible_trim(gpu.get(), error) || !check_incompatible_trim_floor(gpu.get(), error) ||
         !check_phase_trim(gpu.get(), error)) {

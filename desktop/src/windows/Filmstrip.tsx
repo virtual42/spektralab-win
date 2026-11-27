@@ -1,3 +1,4 @@
+import { tf } from '../i18n';
 // Filmstrip.tsx — one cell per frame (`Panels/Filmstrip.swift`). Each shows
 // the **whole** photograph, turned and flipped, with the outside of the crop
 // under an 82 % mask (Capture One's behaviour; ARCHITECTURE §7.7): the live
@@ -8,7 +9,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronLeft, ChevronRight } from '../controls/icons';
-import { click, moveFrame, removeFrames, saveFrameOrder, selectRelative, sessionStore, useSession } from '../state/session';
+import { click, importPreviews, moveFrame, removeFrames, saveFrameOrder, select, setPages, selectRelative, sessionStore, useSession } from '../state/session';
 import { installFrameDrag } from './frameDrag';
 import { thumbs } from '../state/thumbs';
 import { type Geometry, GEOMETRY_DEFAULT } from '@shared/geometry';
@@ -74,6 +75,7 @@ export function Filmstrip() {
     const publish = () => {
       if (!active) return;
       thumbs.setFilmstripPaths(nearby);
+      importPreviews.setVisiblePaths(nearby);
       visibleChanged((value) => value + 1);
     };
     const cells = Array.from(root.querySelectorAll<HTMLElement>('.thumb[data-path]'));
@@ -91,7 +93,7 @@ export function Filmstrip() {
         if (changed) publish();
       }, { root, rootMargin: '0px 320px', threshold: 0 });
       cells.forEach((cell) => observer.observe(cell));
-      return () => { active = false; observer.disconnect(); thumbs.setFilmstripPaths([]); };
+      return () => { active = false; observer.disconnect(); thumbs.setFilmstripPaths([]); importPreviews.setVisiblePaths([]); };
     }
     // Older embedded browsers still load only nearby cells. Hidden/zero-sized
     // strips defer requests until the next scroll or resize gives them a size.
@@ -111,7 +113,7 @@ export function Filmstrip() {
     resize?.observe(root);
     return () => {
       active = false; root.removeEventListener('scroll', update); window.removeEventListener('resize', update);
-      resize?.disconnect(); thumbs.setFilmstripPaths([]);
+      resize?.disconnect(); thumbs.setFilmstripPaths([]); importPreviews.setVisiblePaths([]);
     };
   }, [frames]);
   useEffect(() => {
@@ -129,7 +131,7 @@ export function Filmstrip() {
           <div
             key={f.path}
             className={'thumb' + (f.path === selection ? ' open' : '') + (picked.includes(f.path) ? ' picked' : '')}
-            onClick={(e) => click(f.path, e.ctrlKey || e.metaKey)}
+            onClick={(e) => click(f.path, e.ctrlKey || e.metaKey, e.shiftKey)}
             onContextMenu={(e) => {
               if (batch) return;
               e.preventDefault();
@@ -150,8 +152,14 @@ export function Filmstrip() {
         <ChevronRight />
       </button>
       {menu && <div ref={menuEl} role="menu" className="menu pair-context filmstrip-menu" style={{ left: menu.x, top: menu.y }} data-testid="filmstrip-menu">
+        <button role="menuitem" onClick={async () => {
+          const paths = [...targets], preview = paths.includes(selection ?? '') ? selection! : menu.path;
+          setMenu(null);
+          if (sessionStore.getState().selection !== preview) await select(preview);
+          if (sessionStore.getState().selection === preview) setPages({ exportOpen: true, exportTargets: paths });
+        }}>{targets.length > 1 ? tf('Export {{n0}} selected photos…', '导出选中的 {{n0}} 张…', { n0: targets.length }) : tz('Export this photo…','导出此照片…')}</button>
         <button role="menuitem" onClick={() => { void removeFrames(targets); setMenu(null); }}>
-          {targets.length > 1 ? tz(`Remove ${targets.length} photos from the roll`, `从工作台移除 ${targets.length} 张照片`) : tz('Remove from the roll', '从工作台移除')}
+          {targets.length > 1 ? tf("Remove {{n0}} photos from the roll", "从工作台移除 {{n0}} 张照片", { n0: targets.length }) : tz('Remove from the roll', '从工作台移除')}
         </button>
         <button role="menuitem" onClick={() => { void platform().reveal(menu.path); setMenu(null); }}>{tz('Show in folder', '在文件夹中显示')}</button>
       </div>}

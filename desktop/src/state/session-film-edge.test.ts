@@ -108,7 +108,7 @@ describe('film edge and date back session', () => {
     expect(fake.render).toHaveBeenCalledTimes(1);
     expect(fake.render).toHaveBeenCalledWith('s1', 'live', expect.objectContaining({ source_geometry: state().sidecar.geometry, geometry: GEOMETRY_DEFAULT }));
     session.setOriginal(true); session.toggleCompare(); session.startNeutralPick();
-    expect(state()).toMatchObject({ tool: 'select', showingOriginal: false, comparing: false });
+    expect(state()).toMatchObject({ tool: 'neutral', showingOriginal: false, comparing: false });
   });
   it('seeds each newly opened frame once, persists it, repairs restored framing and resolves ISO dates', async () => {
     const saved = { ...newSidecar(), geometry: crop, params: { ...newSidecar().params,

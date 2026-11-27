@@ -38,4 +38,8 @@ test('auto reading is visible; custom, slider, undo, reload and As Shot preserve
   await expect(field).toHaveValue('−0.4');
   await page.getByTestId('film-exposure').getByRole('slider').click({ position: { x: 60, y: 5 } });
   await expect(metering).toContainText('Custom');
+  await page.getByTestId('film-exposure').getByRole('button',{name:/^Reset /}).click();
+  await expect(metering).toContainText('Balanced');
+  await expect(field).toHaveValue('+0.3');
+  expect((await read()).decode).toEqual(before.decode);
 });

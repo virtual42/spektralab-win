@@ -45,3 +45,17 @@ describe('layer 2', () => {
     expect(a.enabled).toBe(true);
   });
 });
+
+it('retains saved edits while group switches project identical host values for view and export',async()=>{
+  const {newMask}=await import('./localMasks');
+  const {ADJUSTMENTS_DEFAULT,decodeAdjustments}=await import('./adjustments');
+  const {effectiveAdjustments,toggleGroup,renderGroups}=await import('./adjustmentGroups');
+  const mask=newMask('Sky',false);mask.deltas.exposure=2.72;
+  const grade={...ADJUSTMENTS_DEFAULT,exposure:1,masks:[toggleGroup(mask,'tone')]};
+  const saved=decodeAdjustments(JSON.parse(JSON.stringify(toggleGroup(grade,'tone'))));
+  expect(saved.masks[0]!.deltas.exposure).toBe(2.72);
+  const applied=effectiveAdjustments(saved);
+  expect([applied.exposure,applied.masks[0]!.deltas.exposure]).toEqual([0,0]);
+  expect(renderGroups({pair:{left:{adjustments:saved}}})).toEqual({pair:{left:{adjustments:applied}}});
+  expect(effectiveAdjustments(toggleGroup(saved,'tone')).exposure).toBe(1);
+});

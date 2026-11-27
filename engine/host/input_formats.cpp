@@ -208,6 +208,19 @@ void heic(const std::filesystem::path& path,FloatImage* out,Probe& probe) {
 }
 }
 
+bool png_colour_matrix(const std::array<double, 8>& xy, std::array<double, 9>& matrix) {
+    for (size_t i = 0; i < xy.size(); i += 2)
+        if (xy[i + 1] <= 0 || xy[i] + xy[i + 1] > 1.00001) return false;
+    try {
+        const auto space = linear_space({xy[0], xy[1], 1},
+            {{xy[2], xy[3], 1}, {xy[4], xy[5], 1}, {xy[6], xy[7], 1}});
+        if (!std::all_of(space.to_xyz_d50.begin(), space.to_xyz_d50.end(),
+                         [](double value) { return std::isfinite(value); })) return false;
+        matrix = space.to_xyz_d50;
+        return true;
+    } catch (const std::runtime_error&) { return false; }
+}
+
 bool icc_to_linear_prophoto(const std::vector<uint8_t>& bytes,std::vector<float>& rgb,uint32_t codes,std::string& error) {
     try {
         require(!bytes.empty()&&bytes.size()<=16*1024*1024,"ICC profile is empty or too large");

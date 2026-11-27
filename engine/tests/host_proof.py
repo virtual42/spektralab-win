@@ -2,6 +2,7 @@
 """Real host proof/export contract; owned fixtures, standard library only."""
 import argparse
 from pathlib import Path
+import json
 import struct
 import tempfile
 
@@ -43,6 +44,41 @@ def exercise(host, directory):
             "adjustments": {"saturation": 24, "exposure": 0.4},
             "geometry": {"quarterTurns": 1, "crop": {"x": 0.1, "y": 0.1, "width": 0.8, "height": 0.8}},
             "long_edge": 53, "proof_long_edge": 128, "display": "srgb", "generation": 42}
+    edge = {"crop":{"x":-5.551115123125783e-17,"y":.36,"width":.852341,"height":.319522}}
+    crop_session = good(host, "open", {"path":str(source),"params":params})[0]["session"]
+    for field in ("geometry","source_geometry"):
+        with_edge = {**base,"session":crop_session,field:edge}
+        for tier in ("live","full"):
+            good(host,"render_view",{**with_edge,"tier":tier})
+        good(host,"render_proof",{**with_edge,"format":"tiff8","color_space":"sRGB"})
+        good(host,"export_frame",{**with_edge,"format":"tiff8","path":str(directory/(field+".tif"))})
+    invalid = {"crop":{"x":.9,"y":0,"width":.5,"height":1}}
+    response,_ = host.call("render_view",{**view,"geometry":invalid})
+    assert not response["ok"], "accepted an unrotated crop outside the source"
+    good(host,"close",{"session":crop_session})
+    # A different member of a batch can already occupy the requested output.
+    other = directory / "source.tif"
+    good(host, "export_frame", {**base, "format": "tiff8", "path": str(other)})
+    original = other.read_bytes()
+    response, _ = host.call("export_frame", {**base, "format": "tiff8", "path": str(other),
+                                              "overwrite": True, "protected_sources": [str(source), str(other)]})
+    assert not response["ok"] and response["error"]["code"] == "bad_request", "overwrote another batch input"
+    assert other.read_bytes() == original
+    alias = directory / "linked.tif"
+    try:
+        alias.hardlink_to(other)
+    except OSError as error:
+        print(f"Hardlink subcase unavailable ({error.errno}); checking direct paths for all recipe types.")
+        alias = other
+    variant = directory / "shared.spkvariant"
+    variant.write_text(json.dumps({"version": 1, "kind": "spektralab-variant", "source": str(other)}))
+    pair = directory / "shared.spektrapair"
+    pair.write_text(json.dumps({"left": {"path": str(variant)}, "right": None}))
+    for input_path in [other, variant, pair]:
+        response, _ = host.call("export_frame", {**base, "format": "tiff8", "path": str(alias),
+                                                  "overwrite": True, "protected_sources": [str(input_path)]})
+        assert not response["ok"], f"allowed overwrite of an alias of {input_path.name}'s source"
+        assert alias.samefile(other) and alias.read_bytes() == original
     for space in spaces:
         for fmt in ("tiff8", "tiff16"):
             request = {**base, "color_space": space, "format": fmt}

@@ -1,0 +1,100 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Input { float v[]; } src;
+layout(binding=1,std430) readonly buffer Params { float v[]; } p;
+layout(binding=2,std430) readonly buffer Meta { uint v[]; } m;
+layout(binding=3,std430) readonly buffer Planes { float v[]; } maskPlanes;
+layout(binding=4,std430) readonly buffer Controls { float v[]; } maskControls;
+layout(binding=5,std430) writeonly buffer Output { float v[]; } dst;
+#include "spk_mask_sample.glsl"
+float lum(vec3 c){return dot(c,vec3(.288,.712,.0001));} // encoded ProPhoto working coordinates
+vec3 px(ivec2 xy){xy=clamp(xy,ivec2(0),ivec2(m.v[0],m.v[1])-1);uint j=3u*(uint(xy.y)*m.v[0]+uint(xy.x));return vec3(src.v[j],src.v[j+1],src.v[j+2]);}
+vec3 blurAt(ivec2 xy,int r){vec3 sum=4.*px(xy);for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)if(x!=0||y!=0)sum+=px(xy+ivec2(x,y)*r);return sum/12.;}
+vec3 hsv(vec3 c){
+ vec4 k=vec4(0.,-1./3.,2./3.,-1.);vec4 q=mix(vec4(c.bg,k.wz),vec4(c.gb,k.xy),step(c.b,c.g));
+ vec4 t=mix(vec4(q.xyw,c.r),vec4(c.r,q.yzx),step(q.x,c.r));float d=t.x-min(t.w,t.y);
+ return vec3(abs(t.z+(t.w-t.y)/(6.*d+1e-7)),d/(t.x+1e-7),t.x);
+}
+vec3 rgb(vec3 h){return h.z*mix(vec3(1.),clamp(abs(fract(h.x+vec3(0.,2./3.,1./3.))*6.-3.)-1.,0.,1.),h.y);}
+vec3 zone(float hue,float amount){vec3 v=rgb(vec3(hue,1,1));return .24*amount*(v-lum(v));}
+vec3 hsl(vec3 c){
+ vec3 h=hsv(c);float d=h.z*h.y, light=h.z-.5*d;
+ return vec3(h.x,d/max(1e-7,1.-abs(2.*light-1.)),light);
+}
+vec3 fromHsl(vec3 h){
+ float v=h.z+h.y*min(h.z,1.-h.z);
+ return rgb(vec3(h.x,v>0.?2.*(1.-h.z/v):0.,v));
+}
+vec3 applySwatches(vec3 c){
+ vec3 sum=vec3(0);float total=0.;
+ for(int i=0;i<int(p.v[301]);i++){
+   int b=302+11*i;
+   vec3 shift=vec3(p.v[b+7],p.v[b+8],p.v[b+9]);if(all(equal(shift,vec3(0))))continue;
+   vec3 sampleRGB=vec3(p.v[b],p.v[b+1],p.v[b+2]);
+   vec3 a=hsl(clamp(c,0.,1.));
+   vec3 ref=hsl(sampleRGB);
+   vec3 diff=a-ref;diff.x=2.*min(abs(diff.x),1.-abs(diff.x))*min(a.y,ref.y);
+   diff*=vec3(1.,.45,.45)/vec3(p.v[b+4],p.v[b+5],p.v[b+6]);
+   float range=p.v[b+3],weight=1.-smoothstep(.45*range,range,length(diff));
+   vec3 moved=vec3(fract(a.x+.5*shift.x),clamp(a.y*(1.+shift.y),0.,1.),clamp(a.z+.5*shift.z,0.,1.));
+   sum+=weight*(fromHsl(moved)-c);total+=weight;
+ }
+ return c+sum/max(1.,total);
+}
+void main(){
+ uint i=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x,w=m.v[0],h=m.v[1];if(i>=w*h)return;
+ ivec2 xy=ivec2(i%w,i/w);vec2 uv=(vec2(uvec2(xy)+uvec2(m.v[5],m.v[6]))+.5)/vec2(m.v[7],m.v[8]);float alpha=m.v[2]==0u?1.:maskAt(m.v[2]-1u,uv);
+ vec3 original=px(xy),c=original;
+ if(alpha>0.){
+  float l=lum(c),scale=float(max(m.v[7],m.v[8]))/1500.;
+  if(p.v[0]!=0.||p.v[3]!=0.||p.v[4]!=0.||p.v[5]!=0.||p.v[6]!=0.){
+    vec3 avg=blurAt(xy,max(1,int(round(scale)))),detail=c-avg;float dl=lum(detail);
+    c+=vec3(dl*(max(0.,p.v[3])*1.6+p.v[0]*.6));
+    if(p.v[3]<0.)c=mix(c,avg,-p.v[3]);c-=detail*p.v[4]/(1.+80.*dot(detail,detail));
+    float fringe=smoothstep(.012,.12,abs(dl))*smoothstep(.01,.15,max(c.r,c.b)-c.g);
+    c-=(detail-dl)*min(1.,fringe*p.v[5]+p.v[6]*smoothstep(.005,.12,length(detail-dl)));
+  }
+  if(p.v[1]!=0.||p.v[2]!=0.||p.v[7]!=0.){
+    vec3 avg=blurAt(xy,max(2,int(round(10.*scale))));float wide=lum(avg);
+    c+=(l-wide)*p.v[1]*1.3;
+    float veil=min(min(avg.r,avg.g),avg.b)*p.v[2]*.55;c=(c-veil)/max(.2,1.-veil);
+    c+=p.v[7]*avg*smoothstep(.32,.95,wide)*(1.-c);
+  }
+  vec3 hc=hsv(clamp(c,0.,1.));
+
+  if(p.v[301]!=0.)c=applySwatches(c);
+  if(p.v[297]!=0.){vec3 h=hsl(clamp(c,0.,1.));h.x=fract(h.x+p.v[297]);c=fromHsl(h);}
+  if(p.v[17]!=0.){
+    const float centers[8]=float[8](0.,30.,60.,120.,180.,240.,275.,315.);float sum=0.,total=0.;
+    for(int k=0;k<8;k++){float d=abs(mod(hc.x*360.-centers[k]+180.,360.)-180.);float wgt=exp(-d*d/650.);sum+=p.v[18+k]*wgt;total+=wgt;}
+    c=vec3(lum(c)+sum/max(total,.001)*hc.y*.45);
+  }
+  float t=clamp(lum(c),0.,1.),v=1.-t;
+  c+=.7*(p.v[26]*3.*v*v*t+p.v[27]*4.*v*t+p.v[28]*3.*v*t*t);
+  if(p.v[38]>0.){
+   vec3 old=c;
+   for(int k=0;k<3;k++){float f=clamp(c[k],0.,1.)*255.;int j=int(f);c[k]=mix(p.v[40+j],p.v[40+min(j+1,255)],fract(f));}
+   c+=p.v[39]*((c-lum(c))-(old-lum(old)));
+  }
+  if(p.v[393]!=0.){
+    vec3 before=c;
+    for(int ch=0;ch<3;ch++){
+      float f=clamp(c[ch],0.,1.)*255.;int j=int(f),base=394+ch*256;
+      c[ch]=mix(p.v[base+j],p.v[base+min(j+1,255)],fract(f));
+    }
+    c+=p.v[39]*((c-lum(c))-(before-lum(before)));
+  }
+  float key=clamp(lum(c)+p.v[36]*.38,0.,1.);
+  float spread=mix(.19,.70,clamp(p.v[35],0.,1.));
+  vec3 delta=(vec3(0.,.5,1.)-key)/spread;
+  vec3 weight=exp(-.5*delta*delta);
+  weight/=dot(weight,vec3(1.));
+  c+=zone(p.v[29],p.v[30])*weight.x+zone(p.v[31],p.v[32])*weight.y+zone(p.v[33],p.v[34])*weight.z;
+  c+=zone(p.v[390],p.v[391]);
+  c+=.35*(dot(weight,vec3(p.v[298],p.v[299],p.v[300]))+p.v[392]);
+  if(p.v[9]!=0.)c+=zone(p.v[37],p.v[9])*2.;
+  if(p.v[8]!=0.){uvec2 pos=uvec2(uv*vec2(m.v[3],m.v[4]));uint n=pos.x*1664525u+pos.y*1013904223u;n^=n>>16;n*=2246822519u;n^=n>>13;c+=(float(n&65535u)/65535.-.5)*.16*p.v[8];}
+ }
+ c=mix(original,clamp(c,0.,1.),alpha*p.v[296]);if(alpha*p.v[296]>1.)c=clamp(c,0.,1.);dst.v[3u*i]=c.r;dst.v[3u*i+1u]=c.g;dst.v[3u*i+2u]=c.b;
+}

@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define SPK_LOCAL
+#define SPK_FLOAT_SOURCE
+#include "spk_view_grade_body.glsl"

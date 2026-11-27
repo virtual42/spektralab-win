@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Input { float v[]; } src;
+layout(binding=1,std430) readonly buffer Matrix { float v[]; } matrix;
+layout(binding=2,std430) readonly buffer Meta { uint v[]; } meta;
+layout(binding=3,std430) writeonly buffer Mask { float v[]; } mask;
+uint index1D(){return gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;}
+float decode(float v){return v<=1./32.?v/16.:pow(v,1.8);}
+void main(){uint i=index1D();if(i>=meta.v[0])return;
+ vec3 c=vec3(decode(src.v[3*i]),decode(src.v[3*i+1]),decode(src.v[3*i+2]));
+ vec3 p=vec3(dot(c,vec3(matrix.v[0],matrix.v[1],matrix.v[2])),dot(c,vec3(matrix.v[3],matrix.v[4],matrix.v[5])),dot(c,vec3(matrix.v[6],matrix.v[7],matrix.v[8])));
+ mask.v[i]=any(lessThan(p,vec3(-.00005)))||any(greaterThan(p,vec3(1.00005)))?1.:0.;
+}

@@ -1,0 +1,20 @@
+#version 450
+layout(local_size_x=256) in;
+layout(std430,binding=0) readonly buffer Input { float src[]; };
+layout(std430,binding=1) readonly buffer Meta { uint meta[]; };
+layout(std430,binding=2) writeonly buffer Output { float dst[]; };
+
+// Pack complete independent IIR lines side by side. Recurrence along each
+// line still starts and ends at the edges of the original photograph.
+void main() {
+    uint i=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;
+    uint w=meta[0], h=meta[1], first=meta[2], count=meta[3];
+    bool horizontal=meta[4]!=0;
+    uint length=horizontal?w:h;
+    if(i>=length*count) return;
+    uint along=horizontal?i%w:i/count, line=horizontal?i/w:i%count;
+    uint frame=horizontal?(first+line)*w+along:along*w+first+line;
+    uint tile=along*count+line;
+    uint from=meta[5]==0?frame:tile, to=meta[5]==0?tile:frame;
+    for(uint c=0;c<3;++c) dst[3*to+c]=src[3*from+c];
+}

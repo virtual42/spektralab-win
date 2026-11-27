@@ -22,7 +22,7 @@ Status words:
 
 "Tested on lavapipe" is a CPU Vulkan device (Mesa llvmpipe, unfused `fma`).
 Nothing here was run on a real GPU or on real Windows unless a row says so;
-the Windows_Port branch's own acceptance (RTX 5070 Ti, Windows, MinGW GCC 15.2)
+the Windows_Port branch's own acceptance (Windows GPU, Windows, MinGW GCC 15.2)
 is recorded in `WINDOWS_FEATURE_COVERAGE.md` and predates main's 36 later
 commits.
 
@@ -119,7 +119,7 @@ Everything else in the API spec runs on Vulkan.
 Verified on lavapipe (Mesa 25.2, llvmpipe LLVM 20, a CPU device):
 
 - `ctest`: **14/14** at the original tolerances (IIR max abs error 1.49e-8 --
-  the figure the Windows port recorded on an RTX 5070 Ti -- geometry 5.0e-7,
+  the figure the Windows port recorded on an Windows GPU -- geometry 5.0e-7,
   resample 2.8e-7).
 - `engine/tests/host_smoke.py` against `spektralab-host` on Linux: every
   host method, synthetic PNG and 16-bit TIFF, non-ASCII paths, a 12 MP NEF and

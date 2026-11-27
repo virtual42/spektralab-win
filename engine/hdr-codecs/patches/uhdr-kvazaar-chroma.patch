@@ -1,0 +1,46 @@
+--- a/lib/src/heifultrahdr.cpp
++++ b/lib/src/heifultrahdr.cpp
+@@ -219,6 +219,17 @@
+   return {heif_error_Ok, heif_suberror_Unspecified, nullptr};
+ }
+ 
++// SpektraLab Windows: Kvazaar negotiates 4:2:0 (or monochrome) via
++// libheif's query_input_colorspace; it has no generic chroma parameter.
++static heif_error spk_set_chroma(heif_encoder* encoder, const char* value) {
++  auto error = heif_encoder_set_parameter(encoder, "chroma", value);
++  const char* name = heif_encoder_get_name(encoder);
++  if (error.subcode == heif_suberror_Unsupported_parameter && name &&
++      (strstr(name, "Kvazaar") || strstr(name, "kvazaar")))
++    return {heif_error_Ok, heif_suberror_Unspecified, nullptr};
++  return error;
++}
++
+ static heif_error set_internal_color_format(heif_encoder* encoder, enum heif_chroma heif_img_fmt) {
+   struct heif_error err {
+     heif_error_Ok, heif_suberror_Unspecified, nullptr
+@@ -226,13 +237,13 @@
+   switch (heif_img_fmt) {
+     case heif_chroma_420:
+     case heif_chroma_monochrome:
+-      err = heif_encoder_set_parameter(encoder, "chroma", "420");
++      err = spk_set_chroma(encoder, "420");
+       break;
+     case heif_chroma_422:
+-      err = heif_encoder_set_parameter(encoder, "chroma", "422");
++      err = spk_set_chroma(encoder, "422");
+       break;
+     case heif_chroma_444:
+-      err = heif_encoder_set_parameter(encoder, "chroma", "444");
++      err = spk_set_chroma(encoder, "444");
+       break;
+     default:
+       err.code = heif_error_Invalid_input;
+@@ -477,7 +488,7 @@
+     HEIF_ERR_CHECK(fill_img_plane(secondaryImage, heif_channel_Y,
+                                   gainmap_img_yuv->planes[UHDR_PLANE_Y], gainmap_img_yuv->w,
+                                   gainmap_img_yuv->h, gainmap_img_yuv->stride[UHDR_PLANE_Y]));
+-    HEIF_ERR_CHECK(heif_encoder_set_parameter(encoder, "chroma", "420"));
++    HEIF_ERR_CHECK(spk_set_chroma(encoder, "420"));
+   }
+   gainmapNclx = heif_nclx_color_profile_alloc();
+   if (!gainmapNclx) {

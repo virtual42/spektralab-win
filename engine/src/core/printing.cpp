@@ -79,10 +79,14 @@ bool print_constants(const Colour& colour, const Blob& blob, const Params& param
     const Profile& print = params.print;
 
     // See kMidgrayProbeColourSpace: the probe's grey is an sRGB grey.
+    const bool mallett = params.settings.rgb_to_raw_method == "mallett2019";
     Mat3 tc_b;
-    if (!tc_b_matrix(colour, blob, kMidgrayProbeColourSpace, film.info.reference_illuminant,
-                     tc_b, error)) return false;
-
+    if (mallett) {
+        Vec sensitivity;
+        if (!film_sensitivity(colour, blob, film, params.camera, sensitivity, error) ||
+            !mallett_matrix(colour, blob, film, sensitivity, kMidgrayProbeColourSpace, tc_b, error)) return false;
+    } else if (!tc_b_matrix(colour, blob, kMidgrayProbeColourSpace, film.info.reference_illuminant,
+                            tc_b, error)) return false;
     out.paper_sensitivity.assign(kNumWavelengths * 3, 0.0);
     for (size_t i = 0; i < out.paper_sensitivity.size(); ++i) {
         const double v = std::pow(10.0, print.data.log_sensitivity[i]);
@@ -112,16 +116,20 @@ bool print_constants(const Colour& colour, const Blob& blob, const Params& param
     // tc_lut -> log -> the film's own density curves -> a spectral density.
     auto density_spectral_for = [&](double grey, Vec& dst) {
         const double rgb[3] = {grey, grey, grey};
-        double xyz[3];
-        tc_b.apply(rgb, xyz);
-        const double b = xyz[0] + xyz[1] + xyz[2];
-        const double denom = b > 1e-10 ? b : 1e-10;
-        const double xy[2] = {xyz[0] / denom, xyz[1] / denom};
-        double tc[2];
-        tri2quad(xy, tc);
         double raw[3];
-        lut2d_cubic_host(tc_lut, tc_lut_side, tc, raw);
-        for (int c = 0; c < 3; ++c) raw[c] *= is_nan(b) ? 0.0 : b;
+        if (mallett) {
+            tc_b.apply(rgb, raw);
+        } else {
+            double xyz[3];
+            tc_b.apply(rgb, xyz);
+            const double b = xyz[0] + xyz[1] + xyz[2];
+            const double denom = b > 1e-10 ? b : 1e-10;
+            const double xy[2] = {xyz[0] / denom, xyz[1] / denom};
+            double tc[2];
+            tri2quad(xy, tc);
+            lut2d_cubic_host(tc_lut, tc_lut_side, tc, raw);
+            for (int c = 0; c < 3; ++c) raw[c] *= is_nan(b) ? 0.0 : b;
+        }
 
         // `develop_simple` on the film's *raw* density curves -- not the
         // normalised ones the image path uses. The reference is explicit that

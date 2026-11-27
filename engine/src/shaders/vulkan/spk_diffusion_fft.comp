@@ -1,0 +1,67 @@
+#version 450
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Source { float src[]; };
+layout(binding=1,std430) readonly buffer Auxiliary { float aux[]; };
+layout(binding=2,std430) readonly buffer Job {
+    uint op, fw, fh, w, h, channel, span, vertical, inverse, components;
+    int kx, ky;
+    uint kw, kh, ox, oy, tw, th, first, printing;
+    float gain[3]; float scatter; float invMass[3];
+};
+layout(binding=3,std430) readonly buffer Original { float original[]; };
+layout(binding=4,std430) buffer Destination { float dest[]; };
+
+int reflectEdge(int p, int n) {
+    if (n <= 1) return 0;
+    int period=2*(n-1);
+    int q=abs(p)%period;
+    return min(q,period-q);
+}
+uint reverseIndex(uint x,uint size) { return bitfieldReverse(x) >> uint(32-findMSB(size)); }
+float light(float v,uint c) { return printing==0u ? v : exp2(v*3.321928094887362)*gain[c]; }
+vec2 source(uint i) { return vec2(src[2u*i],src[2u*i+1u]); }
+vec2 multiply(vec2 a,vec2 b) { return vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x); }
+void main() {
+    uint i=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*gl_WorkGroupSize.x;
+    if(op==5u) { // accumulate the valid region of a convolution tile
+        if(i>=tw*th) return;
+        uint x=i%tw,y=i/tw;
+        uint j=3u*((oy+y)*w+ox+x)+channel;
+        float v=src[2u*(y*fw+x)]/float(fw*fh);
+        dest[j]=(first!=0u ? 0.0 : dest[j])+v;
+        return;
+    }
+    if(op==6u) { // normalize all kernel partitions together, mix in linear light
+        if(i>=w*h*3u) return;
+        uint c=i%3u;
+        float v=mix(light(original[i],c),src[i]*invMass[c],scatter);
+        dest[i]=printing!=0u ? log(max(v,0.0)+1e-10)*0.4342944819032518 : v;
+        return;
+    }
+    if(i>=fw*fh) return;
+    uint x=i%fw,y=i/fw;
+    uint rx=reverseIndex(x,fw), ry=reverseIndex(y,fh);
+    vec2 value;
+    if(op==1u) { // negative offsets implement correlation with this kernel partition
+        uint jx=(fw-rx)%fw, jy=(fh-ry)%fh;
+        float total=0.0;
+        if(jx<kw && jy<kh) {
+            float r=length(vec2(kx+int(jx),ky+int(jy)));
+            for(uint j=0u;j<components;++j) total+=aux[4u*j+1u+channel]*exp(-r*aux[4u*j]);
+        }
+        value=vec2(total,0.0);
+    } else if(op==2u) {
+        uint xx=uint(reflectEdge(int(ox+rx)+kx,int(w))), yy=uint(reflectEdge(int(oy+ry)+ky,int(h)));
+        value=vec2(light(original[3u*(yy*w+xx)+channel],channel),0.0);
+    } else if(op==3u) {
+        uint j=ry*fw+rx;
+        value=multiply(source(j),vec2(aux[2u*j],aux[2u*j+1u]));
+    } else {
+        uint axis=vertical!=0u?y:x, stride=vertical!=0u?fw:1u, halfSpan=span>>1u;
+        uint k=axis&(halfSpan-1u), even=i-((axis&(span-1u))-k)*stride;
+        float angle=(inverse!=0u?6.283185307179586:-6.283185307179586)*float(k)/float(span);
+        vec2 odd=multiply(source(even+halfSpan*stride),vec2(cos(angle),sin(angle)));
+        value=source(even)+((axis&halfSpan)==0u?odd:-odd);
+    }
+    dest[2u*i]=value.x; dest[2u*i+1u]=value.y;
+}

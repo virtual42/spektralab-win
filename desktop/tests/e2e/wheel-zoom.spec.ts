@@ -37,6 +37,20 @@ test('Ctrl-wheel crosses below fit, keeps shrinking, and zooms back in without e
   expect(stepped.zoom).toBeLessThan(before.fitZoom);
 });
 
+test('loading native pixels leaves the completed print badge at full quality', async ({ page }) => {
+  await page.goto('/?open=');
+  const badge = page.getByTestId('tier-badge');
+  await expect(badge).toHaveText('full', { timeout: 25_000 });
+  await page.evaluate(() => {
+    const { sessionStore } = (window as unknown as { __spk: {
+      sessionStore: { setState(state: { detailStatus: 'loading' }): void }
+    } }).__spk;
+    sessionStore.setState({ detailStatus: 'loading' });
+  });
+  await expect(page.getByTestId('topbar')).toContainText(/Loading native detail|正在加载原尺寸细节/);
+  await expect(badge).toHaveText('full');
+});
+
 test('wheel zoom stays bounded and crop mode does not consume it as a view change', async ({ page }) => {
   await page.goto('/?open=');
   await expect(page.getByTestId('tier-badge')).toHaveText('full', { timeout: 25_000 });

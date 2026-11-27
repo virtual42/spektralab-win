@@ -1,6 +1,9 @@
 #include "image_io.hpp"
+#include "capture_grade.hpp"
 #include "input_formats.hpp"
 #include "lens_correction.hpp"
+#include "lens_profiles.hpp"
+#include "core/json.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -9,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fstream>
 #include <memory>
 #include <thread>
 
@@ -71,6 +75,28 @@ static std::string lower_ext(const fs::path& path) {
     std::string e = path_utf8(path.extension());
     for (char& c : e) c = char(std::tolower(static_cast<unsigned char>(c)));
     return e;
+}
+
+bool resolve_image_source(const fs::path& input, fs::path& path, std::string& error) {
+    path = input;
+    if (lower_ext(input) != ".spkvariant") return true;
+    std::error_code ec;
+    const auto size = fs::file_size(input, ec);
+    if (ec || size > 65536) { error = "variant is missing or exceeds 64 KB"; return false; }
+    std::vector<uint8_t> bytes;
+    if (!read_file(input, bytes, error) || bytes.size() > 65536) return false;
+    spk::Json recipe;
+    if (!spk::Json::parse(std::string(bytes.begin(), bytes.end()), recipe, error)) return false;
+    if (recipe.at("version").as_double() != 1 || recipe.at("kind").as_string() != "spektralab-variant" || !recipe.at("source").is_string()) {
+        error = "unsupported variant recipe"; return false;
+    }
+    const auto& source = recipe.at("source").as_string();
+    if (source.find('\0') != std::string::npos) { error = "invalid variant source"; return false; }
+    path = utf8_path(source);
+    if (!path.is_absolute() || lower_ext(path) == ".spkvariant" || (lower_ext(path) == ".spektrapair" || lower_ext(path) == ".spektradouble")) {
+        error = "variant source must be an absolute original photograph"; return false;
+    }
+    return true;
 }
 
 FileKind sniff_kind(const fs::path& path) {
@@ -379,6 +405,9 @@ struct Raster {
     std::vector<uint8_t> icc;
     Metadata meta;
     bool png_has_xmp = false;
+    bool png_srgb = false;
+    uint32_t png_gamma = 0;
+    std::optional<std::array<double, 8>> png_chrm;
 };
 
 // ---- TIFF
@@ -462,21 +491,20 @@ static bool packbits_decode(const uint8_t* src, size_t n, std::vector<uint8_t>& 
     return true;
 }
 
-static bool decode_tiff(const std::vector<uint8_t>& file, Raster& out, bool header_only, std::string& error) {
-    TiffBytes t(file.data(), file.size());
+static bool decode_tiff(TiffBytes& t, Raster& out, bool header_only, std::string& error) {
     uint32_t ifd0;
     if (!t.header(ifd0)) { error = "not a classic TIFF (BigTIFF is not supported)"; return false; }
     TiffBytes::Ifd ifd;
     if (!t.read_ifd(ifd0, ifd)) { error = "TIFF IFD0 unreadable"; return false; }
-    read_exif_metadata(t, ifd0, out.meta);
+    read_exif_metadata(t, ifd, out.meta);
     double v;
     if (!t.number(ifd, 256, v)) { error = "TIFF has no width"; return false; }
     const uint32_t w = uint32_t(v);
     if (!t.number(ifd, 257, v)) { error = "TIFF has no height"; return false; }
     const uint32_t h = uint32_t(v);
     out.width = w; out.height = h;
-    t.bytes(ifd, 34675, out.icc);
     if (header_only) return true;
+    t.bytes(ifd, 34675, out.icc);
 
     std::vector<double> bps_v;
     t.numbers(ifd, 258, bps_v);
@@ -538,7 +566,8 @@ static bool decode_tiff(const std::vector<uint8_t>& file, Raster& out, bool head
                 if (!t.in_range(off, cnt)) { error = "TIFF strip outside file"; return false; }
                 const uint32_t rows = tiled ? bh : std::min(bh, h - by * bh);
                 const size_t expect = row_bytes * rows;
-                const uint8_t* src = file.data() + off;
+                const uint8_t* src = t.view(off, cnt);
+                if (!src) { error = "TIFF strip unreadable"; return false; }
                 bool ok = true;
                 switch (compression) {
                     case 1: block.assign(src, src + std::min(cnt, expect)); break;
@@ -633,9 +662,8 @@ static void jpeg_segments(const std::vector<uint8_t>& f, std::vector<uint8_t>& i
     for (auto& p : icc_parts) icc.insert(icc.end(), p.second.begin(), p.second.end());
 }
 
-static bool png_chunks(const std::vector<uint8_t>& f, std::vector<uint8_t>& icc, Metadata& meta) {
+static void png_chunks(const std::vector<uint8_t>& f, Raster& out) {
     constexpr char xmp_keyword[] = "XML:com.adobe.xmp";
-    bool has_xmp = false;
     size_t i = 8;
     while (i + 12 <= f.size()) {
         const uint32_t len = be32(&f[i]);
@@ -649,20 +677,26 @@ static bool png_chunks(const std::vector<uint8_t>& f, std::vector<uint8_t>& icc,
             if (name + 2 < len) {
                 int got = 0;
                 char* data = stbi_zlib_decode_malloc(reinterpret_cast<const char*>(body + name + 2), int(len - name - 2), &got);
-                if (data) { icc.assign(data, data + got); std::free(data); }
+                if (data) { out.icc.assign(data, data + got); std::free(data); }
             }
+        } else if (std::memcmp(type, "sRGB", 4) == 0 && len == 1 && body[0] <= 3) {
+            out.png_srgb = true;
+        } else if (std::memcmp(type, "gAMA", 4) == 0 && len == 4) {
+            out.png_gamma = be32(body);
+        } else if (std::memcmp(type, "cHRM", 4) == 0 && len == 32) {
+            auto& xy = out.png_chrm.emplace();
+            for (size_t k = 0; k < xy.size(); ++k) xy[k] = be32(body + k * 4) / 100000.0;
         } else if (std::memcmp(type, "eXIf", 4) == 0) {
             TiffBytes t(body, len);
             uint32_t ifd0;
-            if (t.header(ifd0)) read_exif_metadata(t, ifd0, meta);
+            if (t.header(ifd0)) read_exif_metadata(t, ifd0, out.meta);
         } else if (std::memcmp(type, "iTXt", 4) == 0 && len > sizeof(xmp_keyword) &&
                    std::memcmp(body, xmp_keyword, sizeof(xmp_keyword)) == 0) {
-            has_xmp = true;
+            out.png_has_xmp = true;
         }
         // Metadata may follow IDAT, so keep scanning to IEND.
         i += 12 + len;
     }
-    return has_xmp;
 }
 
 #ifdef _WIN32
@@ -728,7 +762,7 @@ static void png_shell_metadata(const fs::path& path, Metadata& meta) {
 
 static bool decode_stb(const std::vector<uint8_t>& f, FileKind kind, Raster& out, bool header_only, std::string& error) {
     if (kind == FileKind::Jpeg) jpeg_segments(f, out.icc, out.meta);
-    else out.png_has_xmp = png_chunks(f, out.icc, out.meta);
+    else png_chunks(f, out);
     int w = 0, h = 0, comp = 0;
     if (!stbi_info_from_memory(f.data(), int(f.size()), &w, &h, &comp)) {
         error = std::string("image header unreadable: ") + stbi_failure_reason();
@@ -754,13 +788,19 @@ static bool decode_stb(const std::vector<uint8_t>& f, FileKind kind, Raster& out
 }
 
 static bool read_raster(const fs::path& path, FileKind kind, Raster& out, bool header_only, std::string& error) {
+    if (kind == FileKind::Tiff) {
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        const auto size = input.tellg();
+        if (size < 0) { error = "cannot read " + path_utf8(path); return false; }
+        TiffBytes tiff(input, static_cast<size_t>(size));
+        return decode_tiff(tiff, out, header_only, error);
+    }
     std::vector<uint8_t> file;
     if (!read_file(path, file, error)) return false;
-    if (kind == FileKind::Tiff) return decode_tiff(file, out, header_only, error);
     return decode_stb(file, kind, out, header_only, error);
 }
 
-static RgbSpace raster_space(const Raster& r, std::string* note) {
+static RgbSpace raster_space(const Raster& r, FileKind kind, std::string* note) {
     if (!r.icc.empty()) {
         RgbSpace s;
         std::string why;
@@ -769,8 +809,18 @@ static RgbSpace raster_space(const Raster& r, std::string* note) {
         return srgb_space();
     }
     // An untagged deep TIFF is linear ProPhoto (the macOS decoder's rule).
-    if (r.codes != 256) return linear_prophoto_space();
-    return srgb_space();
+    if (kind == FileKind::Tiff && r.codes != 256) return linear_prophoto_space();
+    RgbSpace space = srgb_space();
+    if (kind == FileKind::Png && !r.png_srgb) {
+        if (r.png_chrm) png_colour_matrix(*r.png_chrm, space.to_xyz_d50);
+        if (r.png_gamma) {
+            for (auto& curve : space.trc) {
+                curve.kind = Trc::Kind::Gamma;
+                curve.gamma = 100000.0 / r.png_gamma;
+            }
+        }
+    }
+    return space;
 }
 
 // ---- RAW
@@ -858,7 +908,7 @@ static void oriented_size(uint32_t& w, uint32_t& h, int orientation) {
     if (orientation >= 5) std::swap(w, h);
 }
 
-bool probe_file(const fs::path& path, Probe& out, std::string& error) {
+static bool probe_source(const fs::path& path, Probe& out, std::string& error, Raster* decoded = nullptr) {
     out = Probe{};
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) { error = "not found: " + path_utf8(path); return false; }
@@ -875,31 +925,45 @@ bool probe_file(const fs::path& path, Probe& out, std::string& error) {
         out.metadata.lens_correction=inspect_lens(out);
         return true;
     }
-    Raster r;
-    if (!read_raster(path, out.kind, r, true, error)) return false;
-    out.metadata = r.meta;
+    Raster header;
+    Raster& r = decoded ? *decoded : header;
+    if (!read_raster(path, out.kind, r, !decoded, error)) return false;
 #ifdef _WIN32
-    if (r.png_has_xmp) png_shell_metadata(path, out.metadata);
+    if (r.png_has_xmp) png_shell_metadata(path, r.meta);
 #endif
+    out.metadata = r.meta;
     out.width = r.width;
     out.height = r.height;
     oriented_size(out.width, out.height, out.metadata.orientation);
     return true;
 }
 
-bool decode_linear_prophoto(const fs::path& path, const DecodeOptions& options, FloatImage& out,
+bool probe_file(const fs::path& input, Probe& out, std::string& error) {
+    fs::path path;
+    return resolve_image_source(input, path, error) && probe_source(path, out, error);
+}
+
+static bool decode_linear_source(const fs::path& input, const DecodeOptions& options, FloatImage& out,
                             Probe& probe, std::string& error) {
-    if (!probe_file(path, probe, error)) return false;
+    fs::path path; if (!resolve_image_source(input, path, error)) return false;
     const bool custom_wb = options.temperature_k.has_value();
+    Raster r;
+    // A non-RAW source cannot satisfy RAW-only options. Read just its metadata
+    // for the validation below, before allocating a pixel plane.
+    const bool raw_only = custom_wb || (options.lens_correction && options.lens_profile.is_null());
+    if (!probe_source(path, probe, error, raw_only ? nullptr : &r)) return false;
     if (custom_wb && probe.kind != FileKind::Raw) {
         error = std::string(kUnsupportedPrefix) + "white balance at decode applies to RAW files only";
         return false;
     }
-    if (options.lens_correction && probe.kind != FileKind::Raw) {
+    if (options.lens_correction && options.lens_profile.is_null() && probe.kind != FileKind::Raw) {
         error=std::string(kUnsupportedPrefix)+"lens correction applies to RAW sources only";
         return false;
     }
-    if (probe.kind == FileKind::Heic || probe.kind == FileKind::Exr) return decode_extra(path, probe.kind, out, probe, error);
+    if (probe.kind == FileKind::Heic || probe.kind == FileKind::Exr) {
+        if(!decode_extra(path,probe.kind,out,probe,error))return false;
+        return !options.lens_correction || correct_lens_profile(out,probe,options.lens_profile,options.lens_strength,options.lens_hide_edges,error);
+    }
     if (probe.kind == FileKind::Raw) {
         spk::io::DecodedRaw decoded;
         std::array<float, 4> mul{};
@@ -920,13 +984,12 @@ bool decode_linear_prophoto(const fs::path& path, const DecodeOptions& options, 
         out.rgb = std::move(decoded.rgb);   // LibRaw already applied the flip
         out.raw_timings = decoded.timings;
         out.raw_metadata = std::move(decoded.metadata);
-        if(options.lens_correction && !correct_lens(out,probe,error))return false;
+        if(options.lens_correction){if(options.lens_profile.is_object()){if(!correct_lens_profile(out,probe,options.lens_profile,options.lens_strength,options.lens_hide_edges,error))return false;}
+        else if(!correct_lens(out,probe,error))return false;}
         return true;
     }
-    Raster r;
-    if (!read_raster(path, probe.kind, r, false, error)) return false;
     std::string note;
-    const RgbSpace space = raster_space(r, &note);
+    const RgbSpace space = raster_space(r, probe.kind, &note);
     if (!note.empty()) {
         if (!icc_to_linear_prophoto(r.icc, r.rgb, r.codes, error)) return false;
     } else encoded_to_linear_prophoto(space, r.rgb, r.codes);
@@ -937,6 +1000,7 @@ bool decode_linear_prophoto(const fs::path& path, const DecodeOptions& options, 
     out.rgb = std::move(r.rgb);
     out.raw_timings.reset();
     out.raw_metadata.reset();
+    if(options.lens_correction&&!correct_lens_profile(out,probe,options.lens_profile,options.lens_strength,options.lens_hide_edges,error))return false;
     return true;
 }
 
@@ -981,13 +1045,21 @@ static void shrink_rgb(std::vector<float>& rgb, uint32_t& w, uint32_t& h, uint32
     w = dw; h = dh;
 }
 
-bool thumbnail(const fs::path& path, uint32_t long_edge, Rgba8& out, std::string& source, std::string& error, bool embedded_only) {
+bool decode_linear_prophoto(const fs::path& path,const DecodeOptions& options,FloatImage& image,Probe& probe,std::string& error) {
+    if(!decode_linear_source(path,options,image,probe,error))return false;
+    if(options.capture.is_object())apply_capture_grade(image,options.capture);
+    return true;
+}
+
+bool thumbnail(const fs::path& input, uint32_t long_edge, Rgba8& out, std::string& source, std::string& error, bool embedded_only) {
+    fs::path path; if (!resolve_image_source(input, path, error)) return false;
     if (embedded_only && sniff_kind(path) != FileKind::Raw) {
         error = std::string(kUnsupportedPrefix) + "embedded_only thumbnails require a RAW file";
         return false;
     }
     Probe probe;
-    if (!probe_file(path, probe, error)) return false;
+    Raster r;
+    if (!probe_source(path, probe, error, &r)) return false;
     if (probe.kind == FileKind::Heic || probe.kind == FileKind::Exr) {
         FloatImage image;
         if (!decode_extra(path, probe.kind, image, probe, error)) return false;
@@ -1072,10 +1144,8 @@ bool thumbnail(const fs::path& path, uint32_t long_edge, Rgba8& out, std::string
         }
         return true;
     }
-    Raster r;
-    if (!read_raster(path, probe.kind, r, false, error)) return false;
     std::string note;
-    RgbSpace space = raster_space(r, &note);
+    RgbSpace space = raster_space(r, probe.kind, &note);
     if (!note.empty()) {
         if (!icc_to_linear_prophoto(r.icc, r.rgb, r.codes, error)) return false;
         space = linear_prophoto_space(); r.codes = 0;

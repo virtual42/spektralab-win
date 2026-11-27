@@ -20,7 +20,7 @@ await build({entryPoints:[join(desktop,'agent/main.ts')],outfile:join(out,'agent
 // Read the tracked source so clean builds work and stale web assets cannot ship.
 cpSync(resolve(desktop,'../modern_UI/Spektrafilm/Spektrafilm/Resources/StockCatalog.json'),join(out,'StockCatalog.json'));
 // --target=win32 stages a Windows runtime from another OS (the macOS cross build of the
-// installer): the executable cannot be run here, so it is identified by the SHA-256 the
+// portable ZIPs): the executable cannot be run here, so it is identified by the SHA-256 the
 // Node project publishes for it (https://nodejs.org/dist/v24.19.0/SHASUMS256.txt).
 const NODE_SHA256={'win32-x64':'3602f2bb1a10f2cbab4c36886218a33c1ab3db87290e73b033c46c77147d0237'};
 const targetPlatform=(process.argv.find(a=>a.startsWith('--target='))??'').slice('--target='.length)||process.platform;

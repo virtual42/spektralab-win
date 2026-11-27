@@ -21,6 +21,11 @@ class ThumbCache {
   private filmstripPaths = new Set<string>();
   private paused = false;
   private running = 0;
+  private maxConcurrent = MAX_CONCURRENT;
+  private gap = 0;
+  private suspended = false;
+  private lastStart = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private listeners = new Set<() => void>();
   private failed = new Set<string>();
   private revisions = new Map<string, number>();
@@ -61,6 +66,16 @@ class ThumbCache {
     });
   }
 
+  setWorkload(maxConcurrent: number, gap: number, suspended: boolean) {
+    if (maxConcurrent === this.maxConcurrent && gap === this.gap && suspended === this.suspended) return;
+    this.maxConcurrent = maxConcurrent;
+    this.gap = gap;
+    this.suspended = suspended;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pump();
+  }
+
   setPrint(path: string, url: string, filmCanvas = false) {
     const old = this.map.get(path);
     if (old) URL.revokeObjectURL(old.url);
@@ -69,6 +84,8 @@ class ThumbCache {
   }
 
   reset() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
     this.epoch++;
     for (const e of this.map.values()) URL.revokeObjectURL(e.url);
     this.map.clear();
@@ -98,12 +115,18 @@ class ThumbCache {
   }
 
   private pump() {
-    while (!this.paused && this.running < MAX_CONCURRENT && this.queue.length) {
+    while (!this.paused && !this.suspended && !this.timer && this.running < this.maxConcurrent && this.queue.length) {
+      const remaining = this.gap - (Date.now() - this.lastStart);
+      if (remaining > 0) {
+        this.timer = setTimeout(() => { this.timer = undefined; this.pump(); }, remaining);
+        return;
+      }
       const { path } = this.queue.shift()!;
       if (this.map.has(path)) { this.pending.delete(path); continue; }
       const epoch = this.epoch, revision = this.revisions.get(path) ?? 0;
       const current = () => epoch === this.epoch && revision === (this.revisions.get(path) ?? 0);
       this.running++;
+      this.lastStart = Date.now();
       void (async () => {
         try {
           const img = await host().thumbnail(path, 320);

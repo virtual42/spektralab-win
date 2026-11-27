@@ -64,6 +64,10 @@ bool tc_lut_weights(const Colour& colour, const Blob& blob, const Profile& film,
                     const SettingsParams& settings, const Vec& sensitivity, Vec& weights,
                     std::string& error);
 
+// Integrate the three Mallett sRGB basis spectra under the film illuminant.
+bool mallett_matrix(const Colour& colour, const Blob& blob, const Profile& film,
+                    const Vec& sensitivity, const std::string& input_space, Mat3& out, std::string& error);
+
 // The whole of `compute_hanatos2025_tc_lut`, compression included.
 // `out` is (192, 192, 3) row-major.
 bool build_tc_lut(const Colour& colour, const Blob& blob, const Profile& film,

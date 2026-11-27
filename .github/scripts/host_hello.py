@@ -46,6 +46,7 @@ def main():
     ap.add_argument("--host", required=True)
     ap.add_argument("--resources", required=True)
     ap.add_argument("--require-vulkan", action="store_true")
+    ap.add_argument("--expect-hdr", choices=("enabled", "disabled"))
     ap.add_argument("--wrapper", help="e.g. wine, to run a Windows exe on Linux")
     args = ap.parse_args()
 
@@ -76,8 +77,20 @@ def main():
                 sys.exit(f"params_schema failed: {schema}")
             print(f"params_schema: {len(json.dumps(schema['result']))} bytes")
 
-        send(proc, 3, "shutdown")
-        receive(proc, 3)
+        if args.expect_hdr is not None:
+            expected = ["heif", "jpeg"] if args.expect_hdr == "enabled" else []
+            if sorted(result.get("hdr_formats", [])) != expected or "hdr_formats" not in result:
+                sys.exit(f"unexpected HDR capabilities: {result.get('hdr_formats')}")
+        if "set_preview_workload" not in result.get("methods", []):
+            sys.exit("staged host is missing preview workload control")
+        for rid, mode in ((3, "low"), (4, "full")):
+            send(proc, rid, "set_preview_workload", {"mode": mode})
+            reply = receive(proc, rid)
+            if not reply.get("ok"):
+                sys.exit(f"set_preview_workload({mode}) failed: {reply}")
+
+        send(proc, 5, "shutdown")
+        receive(proc, 5)
         code = proc.wait(timeout=30)
         if code != 0:
             sys.exit(f"host exited {code}")

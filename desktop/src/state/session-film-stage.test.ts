@@ -11,6 +11,7 @@ import stockData from '../../../modern_UI/Spektrafilm/Spektrafilm/Resources/Stoc
 
 const fake = vi.hoisted(() => ({
   onState: null as ((state: HostState) => void) | null,
+  onDrop: null as ((paths: string[]) => void) | null,
   loadCatalog: vi.fn(),
   state: vi.fn(),
   listImages: vi.fn<(dir: string) => Promise<FileEntry[]>>(),
@@ -18,7 +19,7 @@ const fake = vi.hoisted(() => ({
   load: vi.fn(),
   save: vi.fn(async (_path: string, _sidecar: unknown) => ''),
   open: vi.fn(async () => ({ session: 's1', width: 6, height: 4, kind: 'raw', metadata: { orientation: 1 } })),
-  setParams: vi.fn(async () => ({})),
+  setParams: vi.fn(async (_session: string, _delta: Record<string, unknown>) => ({})),
   render: vi.fn(async () => ({ width: 6, height: 4, data: new Uint8Array(96), colorSpace: 'sRGB', tier: 'preview', reprinted: false, ms: 1 })),
 }));
 vi.mock('@shared/stocks', async (original) => ({ ...(await original<typeof StocksModule>()), loadCatalog: fake.loadCatalog }));
@@ -38,7 +39,7 @@ vi.mock('../platform', () => ({
   platform: () => ({
     log: () => {}, sidecarLoad: fake.load, sidecarSave: fake.save,
     listImages: fake.listImages, expandPaths: fake.expandPaths, setTitle: async () => {},
-    onOpenPaths: () => {}, onDrop: () => {}, takeLaunchPaths: async () => [],
+    onOpenPaths: () => {}, onDrop: (cb: (paths: string[]) => void) => { fake.onDrop = cb; }, takeLaunchPaths: async () => [],
   }),
   baseName: (p: string) => p.split(/[\\/]/).pop() ?? p,
   dirName: (p: string) => p.replace(/[\\/][^\\/]*$/, ''),
@@ -72,7 +73,7 @@ describe('new photograph stock preferences', () => {
   beforeEach(async () => {
     session.sessionStore.setState({ catalog: new StockCatalog(stockData.stocks) });
     const { settingsStore } = await import('./settings');
-    settingsStore.setState({ newPhotoFilmStock: 'kodak_gold_200', newPhotoPrintStock: 'kodak_2383' });
+    settingsStore.setState({ followPreviousStock: false, newPhotoFilmStock: 'kodak_gold_200', newPhotoPrintStock: 'kodak_2383' });
   });
 
   it('uses the preferred film and paper before opening a photograph with no saved edits', async () => {
@@ -84,6 +85,49 @@ describe('new photograph stock preferences', () => {
     expect(decodeSidecar(fake.save.mock.calls.at(-1)?.[1]).params).toMatchObject({
       filmStock: 'kodak_gold_200', printStock: 'kodak_2383',
     });
+  });
+
+  it('carries only the last viewed film and paper into a fresh photo, including a rapid switch', async () => {
+    const { settingsStore } = await import('./settings');
+    settingsStore.setState({ followPreviousStock: true });
+    const previous = structuredClone(newSidecar());
+    previous.params.filmStock = 'kodak_ektar_100';
+    previous.params.printStock = 'kodak_2383';
+    previous.params.exposureCompensationEV = 2;
+    previous.geometry.quarterTurns = 1;
+    previous.adjustments.exposure = -.75;
+    previous.adjustments.masks = [(await import('@shared/localMasks')).newMask('face', false)];
+    session.sessionStore.setState({ sidecar:previous, developing:true });
+    await session.select('/owned/unseen.ARW');
+    const fresh = session.sessionStore.getState().sidecar;
+    expect(fresh.params).toMatchObject({ filmStock:'kodak_ektar_100', printStock:'kodak_2383', exposureCompensationEV:0, sceneMasks:[] });
+    expect(fresh.adjustments).toEqual(newSidecar().adjustments);
+    expect(fresh.geometry).toEqual(newSidecar().geometry);
+    expect(fake.open).toHaveBeenCalledWith('/owned/unseen.ARW',expect.objectContaining({film_stock:'kodak_ektar_100', print_stock:'kodak_2383'}),expect.anything());
+    await session.flushSave();
+    expect(decodeSidecar(fake.save.mock.calls.at(-1)?.[1]).params.filmStock).toBe('kodak_ektar_100');
+  });
+
+  it('restores saved stocks before inheritance and uses that photo as the next source', async () => {
+    (await import('./settings')).settingsStore.setState({ followPreviousStock: true });
+    const own=structuredClone(newSidecar());
+    Object.assign(own.params,{filmStock:'ilford_hp5_plus_400',printStock:'ilford_multigrade_iv_rc'});
+    own.adjustments.exposure=.5;
+    fake.load.mockResolvedValueOnce(encodeSidecar(own));
+    await session.select('/owned/saved.ARW');
+    expect(session.sessionStore.getState().sidecar.adjustments.exposure).toBe(.5);
+    await session.select('/owned/another-new.ARW');
+    const s=session.sessionStore.getState().sidecar;
+    expect(s.params).toMatchObject({filmStock:own.params.filmStock,printStock:own.params.printStock});
+    expect(s.adjustments.exposure).toBe(0);
+  });
+
+  it('preserves the editor and its materials when another photo’s settings cannot be read',async()=>{
+    fake.load.mockRejectedValueOnce(new Error('unreadable sidecar'));
+    await session.select('/owned/unreadable.ARW');
+    expect(session.sessionStore.getState()).toMatchObject({selection:'/owned/a.ARW',engineSession:'s1'});
+    expect(fake.open).not.toHaveBeenCalled();
+    expect(fake.save).not.toHaveBeenCalled();
   });
 
   it('retains saved stocks and edits when the application defaults change', async () => {
@@ -180,6 +224,78 @@ describe('black-and-white settings through the editor and persistence doors', ()
     expect(session.sessionStore.getState().sidecar.params.printStock).toBe(silverPaper);
     const saved = fake.save.mock.calls.find(([path]) => path === '/owned/b.ARW');
     expect(decodeSidecar(saved?.[1]).params).toMatchObject({ printStock: silverPaper, extendedDynamicRange: true });
+  });
+});
+
+describe('choosing film and paper independently', () => {
+  const released = new StockCatalog(stockData.stocks);
+  const current = () => session.sessionStore.getState().sidecar.params;
+  beforeEach(async () => {
+    session.sessionStore.setState({ catalog: released });
+    (await import('./settings')).settingsStore.setState({ filmPaperRule: 'keepManual' });
+  });
+
+  it('uses the recommended pairing by default and only applies a rule change on the next film pick', async () => {
+    const { settingsStore, SETTINGS_DEFAULT } = await import('./settings');
+    session.selectPrintStock('kodak_2383');
+    expect(SETTINGS_DEFAULT.filmPaperRule).toBe('recommended');
+    settingsStore.getState().set('filmPaperRule', SETTINGS_DEFAULT.filmPaperRule);
+    expect(current().printStock).toBe('kodak_2383');
+    session.selectFilmStock('kodak_ektar_100');
+    expect(current().printStock).toBe('kodak_portra_endura');
+    session.selectPrintStock('kodak_2383');
+    settingsStore.getState().set('filmPaperRule', 'keepManual');
+    session.selectFilmStock('kodak_portra_400');
+    expect(current().printStock).toBe('kodak_2383');
+  });
+
+  it('keeps a manually selected paper on a compatible film switch and saves the choice', async () => {
+    session.selectPrintStock('kodak_2383');
+    await vi.advanceTimersByTimeAsync(1000);
+    fake.setParams.mockClear();
+    session.selectFilmStock('kodak_ektar_100');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(current()).toMatchObject({ filmStock: 'kodak_ektar_100', printStock: 'kodak_2383' });
+    expect(fake.setParams).toHaveBeenCalledWith('s1', expect.objectContaining({ film_stock: 'kodak_ektar_100' }));
+    expect(fake.setParams.mock.calls.at(-1)?.[1]).not.toHaveProperty('print_stock');
+    await session.flushSave();
+    expect(decodeSidecar(fake.save.mock.calls.at(-1)?.[1]).params.manualPrintStock).toBe('kodak_2383');
+  });
+
+  it('keeps a manual choice even when it matches the current recommendation', async () => {
+    session.selectPrintStock('kodak_portra_endura');
+    await vi.advanceTimersByTimeAsync(1000);
+    session.selectFilmStock('cinestill_800t');
+    expect(current().printStock).toBe('kodak_portra_endura');
+
+    session.useRecommendedPrintStock();
+    expect(current().printStock).toBe('kodak_2383');
+    session.undo();
+    expect(current().manualPrintStock).toBe('kodak_portra_endura');
+    session.redo();
+    expect(current().manualPrintStock).toBeNull();
+    session.selectFilmStock('kodak_ektar_100');
+    expect(current().printStock).toBe('kodak_portra_endura');
+  });
+
+  it('keeps the chosen colour paper available across direct scan and black-and-white printing', () => {
+    session.selectPrintStock('kodak_2383');
+    session.selectFilmStock('fujifilm_provia_100f');
+    expect(current()).toMatchObject({ scanFilm: true, manualPrintStock: 'kodak_2383' });
+    session.selectFilmStock('kodak_tri_x_400');
+    expect(current()).toMatchObject({ scanFilm: false, printStock: 'ilford_multigrade_iv_rc' });
+    session.selectFilmStock('kodak_ektar_100');
+    expect(current()).toMatchObject({ scanFilm: false, printStock: 'kodak_2383' });
+  });
+
+  it('preserves a non-recommended paper saved before the manual choice was tracked', async () => {
+    fake.load.mockResolvedValueOnce({
+      schemaVersion: 3,
+      params: { filmStock: 'kodak_portra_400', printStock: 'kodak_2383' },
+    });
+    await session.select('/owned/saved-paper.ARW');
+    session.selectFilmStock('kodak_ektar_100');
+    expect(current()).toMatchObject({ printStock: 'kodak_2383', manualPrintStock: 'kodak_2383' });
   });
 });
 
@@ -289,7 +405,8 @@ describe('positive film uses direct scanning at every session door', () => {
     session.sessionStore.setState({ sidecar: sc, picked: ['/owned/a.ARW', '/owned/b.ARW'] });
     fake.load.mockResolvedValue(encodeSidecar(sc));
     await session.syncSettings();
-    expect(fake.save).toHaveBeenCalledWith('/owned/b.ARW', expect.objectContaining({ params: expect.objectContaining({ scanFilm: true }) }));
+    expect(fake.save).toHaveBeenCalledWith('/owned/b.ARW', expect.objectContaining({ params: expect.objectContaining({ scanFilm: true }) }),
+      expect.objectContaining({ value: expect.objectContaining({ version: 1 }) }));
   });
 
   it('waits for the catalog before opening restored settings on startup', async () => {
@@ -388,6 +505,38 @@ describe('explicit import scope', () => {
     await session.openPaths([one.path, old[0]!.path]);
     expect(session.sessionStore.getState().frames).toEqual([one, old[0]]);
     expect(fake.listImages).not.toHaveBeenCalled();
+  });
+
+  it('appends consecutive file drops to the open roll and selects the new photo without duplicating existing paths', async () => {
+    await session.boot();
+    await session.openPaths(old.map(f => f.path));
+    session.moveFrame(old[1]!.path, old[0]!.path);
+    fake.onDrop!([old[0]!.path, one.path, one.path]);
+    fake.onDrop!(['/other/second.tif']);
+    await vi.waitFor(() => expect(session.sessionStore.getState().selection).toBe('/other/second.tif'));
+    const s = session.sessionStore.getState();
+    expect(s.frames.map(f => f.path)).toEqual([old[1]!.path, old[0]!.path, one.path, '/other/second.tif']);
+    expect(s.folder).toBe('/owned/old-roll');
+    fake.onDrop!([one.path]);
+    await vi.waitFor(() => expect(session.sessionStore.getState().selection).toBe(one.path));
+    expect(session.sessionStore.getState().frames).toHaveLength(4);
+    expect(fake.listImages).not.toHaveBeenCalled();
+  });
+
+  it('retains the existing edit and its original Windows path when a drop names the same file using a long path', async () => {
+    const original = 'C:/photos/old.NEF';
+    await session.openPaths([original]);
+    session.setParams(p => ({ ...p, exposureCompensationEV: 1.25 }));
+    const modified = session.sessionStore.getState().sidecar;
+    await session.openPaths(['\\\\?\\c:\\PHOTOS\\OLD.nef'], { appendFiles:true });
+    expect(session.sessionStore.getState().frames.map(f=>f.path)).toEqual([original]);
+    expect(session.sessionStore.getState().sidecar).toBe(modified);
+    fake.save.mockRejectedValueOnce(new Error('disk full'));
+    await session.openPaths([one.path], { appendFiles:true });
+    const s = session.sessionStore.getState();
+    expect(s.selection).toBe(original);
+    expect(s.sidecar).toBe(modified);
+    expect(s.frames.map(f=>f.path)).toEqual([original, one.path]);
   });
 
   it('still imports folder contents through both folder and dropped-path doors', async () => {

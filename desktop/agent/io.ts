@@ -1,7 +1,8 @@
+import { renderGroups } from '../src/shared/adjustmentGroups';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Refused } from './schema';
 export const here=dirname(fileURLToPath(import.meta.url));
@@ -13,7 +14,9 @@ type Waiter={resolve:(v:Reply)=>void;reject:(e:Error)=>void;timer:ReturnType<typ
 class Child {
   process:ChildProcessWithoutNullStreams; next=1; waiting=new Map<number,Waiter>();
   constructor(executable:string,args:string[]){
-    this.process=spawn(executable,args,{stdio:['pipe','pipe','pipe'],windowsHide:true});
+    const program=process.platform==='win32'&&isAbsolute(executable)&&executable.length>=260
+      ? toNamespacedPath(executable) : executable;
+    this.process=spawn(program,args,{stdio:['pipe','pipe','pipe'],windowsHide:true});
     this.process.stderr.on('data',b=>process.stderr.write(b));
     this.process.on('error',e=>this.fail(e));this.process.on('exit',()=>this.fail(new Error('SpektraLab service exited.')));
   }
@@ -32,10 +35,15 @@ export class FileService extends Child {
 }
 export class NativeHost extends Child {
   private buffered=Buffer.alloc(0);
-  constructor(){
-    const dir=process.env.SPEKTRALAB_HOST_DIR??dirname(appExe);
-    const executable=process.env.SPEKTRALAB_AGENT_HOST??join(dir,process.platform==='win32'?'spektralab-host.exe':'spektralab-host');
-    const resources=process.env.SPEKTRALAB_AGENT_RESOURCES??[join(dir,'engine'),join(dir,'host','engine'),join(here,'..','host','engine')].find(p=>existsSync(p));
+  static async open(files:FileService){
+    const bundled=join(dirname(appExe),'spektralab-host.exe');
+    const longInstall=process.platform==='win32'&&bundled.length>=260&&!process.env.SPEKTRALAB_HOST_DIR&&!process.env.SPEKTRALAB_AGENT_HOST;
+    return new NativeHost(longInstall?await files.call<string>('host_program'):undefined);
+  }
+  constructor(bundled?:string){
+    const dir=process.env.SPEKTRALAB_HOST_DIR||dirname(appExe);
+    const executable=process.env.SPEKTRALAB_AGENT_HOST||bundled||join(dir,process.platform==='win32'?'spektralab-host.exe':'spektralab-host');
+    const resources=process.env.SPEKTRALAB_AGENT_RESOURCES||[join(dir,'engine'),join(dir,'host','engine'),join(here,'..','host','engine')].find(p=>existsSync(p));
     if(!resources)throw new Error('Engine resources are missing. Reinstall the complete application.');
     super(executable,['--resources',resources]);
     this.process.stdout.on('data',(b:Buffer)=>{
@@ -48,7 +56,7 @@ export class NativeHost extends Child {
       }
     });
   }
-  request=(method:string,params:Record<string,unknown>={},opts?:{timeoutMs?:number})=>this.send(method,params,true,opts?.timeoutMs??300000);
+  request=(method:string,params:Record<string,unknown>={},opts?:{timeoutMs?:number})=>this.send(method,renderGroups(params),true,opts?.timeoutMs??300000);
   async result<T=Record<string,unknown>>(method:string,params:Record<string,unknown>={}):Promise<T>{return(await this.request(method,params)).result as T}
 }
 export function absolute(path:string){return resolve(path.startsWith('~/')?join(process.env.USERPROFILE??process.env.HOME??'',path.slice(2)):path)}

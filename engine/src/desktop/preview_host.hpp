@@ -40,6 +40,7 @@ struct Stock {
     bool is_positive = false;
 };
 struct Catalog { std::vector<Stock> films, papers; };
+Catalog read_catalog(const std::filesystem::path& resources);
 
 // Wall-clock calls, including CPU result readback in render_ms. total_ms is
 // the complete host call, not a sum of nested measurements. Engine creation

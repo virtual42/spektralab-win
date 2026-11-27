@@ -1,3 +1,4 @@
+import i18next, { tz } from '../i18n';
 // Scene Placement's local fit and admissible range, ported from upstream
 // f1440bd1 Model/Latitude.swift. The engine's latitude_fit.cpp is the oracle.
 // A measurement is immutable; dragging a slider never waits for another RPC.
@@ -24,6 +25,7 @@ export interface LatitudeReply {
   medium: { shadow_ev: number; highlight_ev: number; latitude_stops: number;
     y_black: number; y_white: number; ramp_ev: number[]; ramp_y: number[] };
   scene: { norm: string; samples: number; p0_1: number; p1: number; p50: number; p99: number; p99_9: number;
+    curve_histogram?: { lo_ev: number; hi_ev: number; luma: number[]; red: number[]; green: number[]; blue: number[] };
     histogram: { lo_ev: number; hi_ev: number; fractions: number[]; placed_fractions?: number[] } };
   suggested: { highlight_pull_back: number; shadow_pull_back: number; margin_used: number; valid: boolean };
   fit: LatitudeFit;
@@ -170,7 +172,7 @@ export function placementLanding(window: PlacementWindow, asked: number): { valu
 
 export function placementMessage(why: PlacementIssue | null, side: PlacementSide, reply: LatitudeReply | null, chinese = false): string | null {
   if (!why || (why.side !== side && why.side !== 'both')) return null;
-  const words = (en: string, zh: string) => chinese ? zh : en;
+  const words = (en: string, zh: string) => chinese && i18next.language !== 'zh-Hant' ? zh : tz(en, zh);
   switch (why.code) {
     case 'pull_back_below_minimum': {
       const min = reply?.fit?.[side]?.minimum_pull_back;

@@ -6,6 +6,13 @@ import type { Stock, StockCatalog } from './stocks.ts';
 import { GEOMETRY_DEFAULT, constrained, isIdentity, outputSize, type Geometry, type Size } from './geometry.ts';
 
 export const EDGE_FORMATS = [
+  { id: '135_sprocket', label: 'Sprocket 72×36', long: 72, short: 36, gauge: '135', panoramic: true },
+  { id: '8_super', label: 'Super 8', long: 5.79, short: 4.01, gauge: 'cine', panoramic: true },
+  { id: '16_super', label: 'Super 16', long: 12.35, short: 7.5, gauge: 'cine', panoramic: true },
+  { id: '35_4perf', label: '35 mm · 4 perf', long: 24.89, short: 18.67, gauge: 'cine', panoramic: true },
+  { id: '65_5perf', label: '65 mm · 5 perf', long: 52.63, short: 23.01, gauge: 'cine', panoramic: true },
+  { id: '65_15perf', label: '65 mm · 15 perf', long: 70.41, short: 52.63, gauge: 'cine', panoramic: true },
+
   { id: '135', label: '135', long: 36, short: 24, gauge: '135' },
   { id: '135_half', label: 'Half frame', long: 24, short: 18, gauge: '135' },
   { id: '120_645', label: '645', long: 56, short: 41.5, gauge: '120' },
@@ -21,6 +28,7 @@ export const edgeFormat = (id: string) => EDGE_FORMATS.find((f) => f.id === id);
 export function edgeEffective(edge: FilmEdgeSettings, gate?: FeatureGate, noFilm = false) { return !noFilm && gate?.overscan !== false && edge.active && !!edgeFormat(edge.format); }
 export function stockSupportsEdge(stock: Stock | undefined, format: string): boolean {
   const gauge = edgeFormat(format)?.gauge;
+  if (gauge === 'cine') return true;
   return !gauge || !stock?.formats || stock.formats.includes(gauge) || (gauge === '135' && stock.formats.includes('35mm_motion'));
 }
 export function dateCamera(d: DateBackSettings, edge: FilmEdgeSettings, gate?: FeatureGate) {
@@ -35,10 +43,10 @@ export function dateEffective(d: DateBackSettings, edge: FilmEdgeSettings, gate?
     && (d.face === 'data' || d.placement === 'frame' || edgeEffective(edge, gate));
 }
 export function sourceGeometryFor(p: FilmParams, g: Geometry, gate?: FeatureGate, noFilm = false): Geometry | null {
-  return !noFilm && (edgeEffective(p.filmEdge, gate) || (dateEffective(p.dateBack, p.filmEdge, gate) && !isIdentity(g))) ? g : null;
+  return !noFilm && (edgeEffective(p.filmEdge, gate) || (dateEffective(p.dateBack, p.filmEdge, gate) && !isIdentity(g))) ? (g.printCrop ? {...g,printCrop:undefined} : g) : null;
 }
 export function canvasGeometryFor(p: FilmParams, g: Geometry, gate?: FeatureGate, noFilm = false): Geometry {
-  return sourceGeometryFor(p, g, gate, noFilm) ? GEOMETRY_DEFAULT : g;
+  return sourceGeometryFor(p, g, gate, noFilm) ? g.printCrop ?? GEOMETRY_DEFAULT : g;
 }
 export function geometryInNegative(p: FilmParams, gate?: FeatureGate, noFilm = false): boolean {
   return !noFilm && (edgeEffective(p.filmEdge, gate) || dateEffective(p.dateBack, p.filmEdge, gate));
@@ -53,13 +61,19 @@ export function gateFramed(g: Geometry, edge: FilmEdgeSettings, size: Size, land
 export function framingKey(g: Geometry): string {
   const c = g.crop;
   return [c.x.toFixed(6), c.y.toFixed(6), c.width.toFixed(6), c.height.toFixed(6), g.angle.toFixed(4),
-    ((g.quarterTurns % 4) + 4) % 4, Number(g.flipH), Number(g.flipV)].join(',');
+    ((g.quarterTurns % 4) + 4) % 4, Number(g.flipH), Number(g.flipV), ...(g.vertical||g.horizontal?[g.vertical??0,g.horizontal??0]:[])].join(',');
+}
+export function captureCalendarDay(text: string | undefined): Date | undefined {
+  const match = /^(\d{4})[:-](\d{2})[:-](\d{2})(?:[T\s]|$)/.exec(text ?? '');
+  if (!match) return undefined;
+  const [year, month, day] = match.slice(1).map(Number) as [number, number, number];
+  if (year <= 1800 || month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return undefined;
+  return new Date(year, month - 1, day, 12);
 }
 export function captureDate(text: string | undefined, order: string): string {
-  const match = /^(\d{4})[:-](\d{2})[:-](\d{2})(?:[T\s]|$)/.exec(text ?? '');
-  if (!match) return '';
-  const [year, month, day] = match.slice(1).map(Number) as [number, number, number];
-  if (year <= 1800 || month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return '';
+  const date = captureCalendarDay(text);
+  if (!date) return '';
+  const year = date.getFullYear(), month = date.getMonth() + 1, day = date.getDate();
   const yy = `'${String(year % 100).padStart(2, '0')}`;
   return order === 'us' ? `${month} ${day} ${yy}` : `${yy} ${month} ${day}`;
 }

@@ -16,6 +16,7 @@
 //     decoder treats it (`ImageDecoder.swift`: an untagged deep TIFF is the
 //     app's own linear export).
 #pragma once
+#include "core/json.hpp"
 
 #include <array>
 #include <cstdint>
@@ -59,6 +60,7 @@ struct Probe {
     Metadata metadata;
 };
 bool probe_file(const std::filesystem::path& path, Probe& out, std::string& error);
+bool resolve_image_source(const std::filesystem::path& input, std::filesystem::path& source, std::string& error);
 
 // A 3-channel float image, top row first, tightly packed.
 struct FloatImage {
@@ -79,6 +81,11 @@ struct DecodeOptions {
     // R2: a custom white balance at decode (RAW, both decode modes).
     std::optional<double> temperature_k, tint;
     bool lens_correction = false;
+    spk::Json lens_profile;
+    spk::Json capture;
+    double lens_strength = 1;
+    bool lens_hide_edges = true;
+    bool operator==(const DecodeOptions&) const = default;
 };
 // Thrown as a plain error string prefixed "unsupported:" when a decode option
 // cannot be honoured for this file.

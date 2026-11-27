@@ -17,4 +17,5 @@ mkdirSync(resolve(out, 'licenses'), { recursive: true });
 for (const f of readdirSync(resolve(app, 'Licenses'))) {
   if (f.endsWith('.txt')) cpSync(resolve(app, 'Licenses', f), resolve(out, 'licenses', f));
 }
+for(const name of readdirSync(resolve(here,'../src-tauri/licenses')))if(name.endsWith('.txt'))cpSync(resolve(here,'../src-tauri/licenses',name),resolve(out,'licenses',name));
 console.log('assets: copied to public/assets');

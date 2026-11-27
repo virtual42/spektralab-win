@@ -1,11 +1,17 @@
 # PARITY — the macOS app (`modern_UI/Spektrafilm`) → `desktop/`
 
+Current Windows local build: Mac 2.4.1 feature alignment is recorded in the
+[final checklist](../architecture/windows-final-alignment.md). This includes
+local masks, library workflows, automatic segmentation and native HDR output.
+The older source-by-source table below is a historical baseline, not the current
+missing-feature list. Functional parity is not a claim of Metal/Vulkan pixel parity.
+
 What of the SwiftUI/Metal app this TypeScript (Tauri 2) port carries, area by
 area. **ported** = the behaviour is here; **partial** = present with a stated
 gap; **stub** = the controls are drawn and disabled with the reason;
 **skipped** = deliberately not carried, with why.
 
-Source integration refreshed 2026-10-29: upstream PR #23 (`1e727cd`) merged with local memory milestone `bbf536d` and saved alignment/noFilm work `ec59666`. macOS 1.3.4 sources are included. See `docs/PR23-INTEGRATION-20261029.md` for current validation and intentional differences.
+Source integration refreshed 2026-10-29: upstream PR #23 (`1e727cd`) merged with local memory milestone `bbf536d` and saved alignment/noFilm work `ec59666`. macOS 1.3.4 sources are included.
 The 2026-10-06 refusal list is historical: scene placement, Cineon, film
 edge, date back and pairs now have native implementations. Capability gates
 still omit unsupported wire fields when an older host is used. Saved noFilm
@@ -14,9 +20,17 @@ so it cannot silently return a film render.
 Contrast mask remains unsupported by the current Vulkan backend and hidden
 in the UI; its capability gate still applies to current hosts too.
 
+Windows alignment batch 1 additionally ports Mac 2.4.1 (`f61769b`) vibrance,
+eight-band HSL, channel mixer and parametric curves, plus post-development
+light/curve/colour copy groups and local named look presets (save/apply/rename/
+delete/restore). The new formulas are implemented in the Vulkan host, CPU
+reference and WebGL compatibility renderer. Windows keeps its ProPhoto working
+space; identical numbers are not a promise of identical Mac pixels. Full
+decode-curve clipboard semantics and later Mac features remain outside this
+batch. See [the implementation record](../architecture/windows-mac-alignment.md).
+
 These statuses describe source coverage, not newly passed platform or visual
-acceptance. Historical runtime evidence is in
-`engine/WINDOWS_MIGRATION_VALIDATION_20261018.md`; current gates and remaining
+acceptance. Current gates and remaining
 work are in [the alignment checklist](MACOS-MAIN-ALIGNMENT-CHECKLIST-20261028.md).
 
 | Swift area | port | status | notes |
@@ -40,7 +54,7 @@ work are in [the alignment checklist](MACOS-MAIN-ALIGNMENT-CHECKLIST-20261028.md
 | `Panels/Sections/NavigatorSection.swift` | `LeftRail.tsx` | ported | Shows the cropped, turned output (the same offscreen render as the histogram — trap 33), the visible rectangle when zoomed, click/drag to pan. |
 | `ClipboardSection`, `Model/SettingsClipboard.swift` | `shared/clipboard.ts` + test, `LeftRail.tsx` | ported | Six groups (masks group omitted with masks). Copy / Paste (to picked) / Sync. |
 | `FilmSection`, `PrintProfileSection`, `StockCatalog` | `LeftRail.tsx`, `StockList.tsx`, `shared/stocks.ts` | partial | Film covers, positive/negative, still/cine, monochrome material pairing, recommended paper, direct scan, print effects and noFilm menu exist. CineStill 800T and the reset menu are integrated; other menu/Fast flip parity remains; see the film migration plan. |
-| `Sidecar.noFilm`, session/renderer source choice | `shared/sidecar.ts`, `state/session.ts`, `shared/filmEdge.ts`, `canvas/Canvas.tsx`, export/agent/native view | ported (source) | Per-frame flag, save/reopen, undo/redo, stock-selection restore, clipboard exclusion and mode-specific cache/generation guards. Decoded source receives Post-Dev, geometry once and output conversion; dormant edge/date settings survive. Ordinary export/proof freeze selected and background modes; Cineon requires film simulation to be enabled, matching upstream R4. Pairs reject bypass; missing host capability refuses ordinary bypass. New-build RTX 5070 Ti GUI checks passed for toggle, Post-Dev exposure, film selection/undo, crop/rotation, JPEG/P3 and PNG/sRGB proof, one PNG export and restart persistence. GUI redo/pair/edge/date/DI, other GPUs and Mac visual comparison remain; see the checklist for separate automated/native evidence. |
+| `Sidecar.noFilm`, session/renderer source choice | `shared/sidecar.ts`, `state/session.ts`, `shared/filmEdge.ts`, `canvas/Canvas.tsx`, export/agent/native view | ported (source) | Per-frame flag, save/reopen, undo/redo, stock-selection restore, clipboard exclusion and mode-specific cache/generation guards. Decoded source receives Post-Dev, geometry once and output conversion; dormant edge/date settings survive. Ordinary export/proof freeze selected and background modes; Cineon requires film simulation to be enabled, matching upstream R4. Pairs reject bypass; missing host capability refuses ordinary bypass. New-build Windows GPU GUI checks passed for toggle, Post-Dev exposure, film selection/undo, crop/rotation, JPEG/P3 and PNG/sRGB proof, one PNG export and restart persistence. GUI redo/pair/edge/date/DI, other GPUs and Mac visual comparison remain; see the checklist for separate automated/native evidence. |
 | `FilmEdgeSection`, `DateBackSection` | `LeftRail.tsx`, `shared/filmEdge.ts`, native host | ported | Gate formats, held crop, seeds, date/data text and native preview/export paths are connected. Capability gates still handle older hosts. Date-only first-crop visual regression remains a separate acceptance item. |
 | `CropSection` | `LeftRail.tsx` | ported | Aspect (+ portrait), straighten, rotate/flip, output size readout. |
 | `EnlargerSection` | `LeftRail.tsx` | ported | Brightness, Y/M filters, pre-flash and pair scope are connected. |

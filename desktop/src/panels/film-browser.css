@@ -1,0 +1,12 @@
+.film-browser { container-type:inline-size; }
+.film-browser .row { gap:5px; }
+.film-browser .row input, .film-browser select { flex:1 1 0; width:0; min-width:0; }
+.film-browser .row button { flex:none; white-space:nowrap; }
+/* Stable card slots keep lazy loading from moving the next row under the pointer. */
+.film-browser .film-favourite { display:block; margin-block:4px; }
+.film-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr)); gap:5px; margin-top:7px; }
+.film-grid button { min-width:0; display:flex; flex-direction:column; align-items:stretch; gap:4px; padding:4px; border:1px solid transparent; text-align:left; font:inherit; }
+.film-grid button.selected { border-color:var(--accent); }
+.film-grid .film-picture { display:grid; place-items:center; width:100%; aspect-ratio:3/2; overflow:hidden; background:var(--plot); }
+.film-grid .film-comparison { width:100%; height:100%; object-fit:contain; }
+.film-grid .film-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

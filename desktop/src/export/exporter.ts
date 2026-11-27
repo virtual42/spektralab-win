@@ -1,9 +1,11 @@
+import { renderGroups } from '../shared/adjustmentGroups';
+import { wireSize, wireHDR, filmExportRefusal, DEFAULT_RECIPES } from './recipes';
 // Export immutable frame settings. The host grades, crops, converts colour
 // and writes atomically; full-resolution pixels never enter the webview.
 
 import { type Adjustments, curveTables, isNeutral, layer2Pixel, layer2Uniforms } from '@shared/adjustments';
 import { type Geometry, GEOMETRY_DEFAULT, isIdentity, outputSize, sourcePoint } from '@shared/geometry';
-import { canvasGeometryFor, resolveFilmEdgeParams, sourceGeometryFor } from '@shared/filmEdge';
+import { canvasGeometryFor, captureCalendarDay, resolveFilmEdgeParams, sourceGeometryFor } from '@shared/filmEdge';
 import type { FileMetadata, PairInfo } from '@shared/protocol';
 import { decodePair, isPairPath, pairFitRegion, pairSnapshotFor, resolvePairParams, sourcePairLayout, type HalfFramePair } from '@shared/pair';
 import { type FilmParams, type FeatureGate, filmFormatMM, fullDelta, normalizeStockPair } from '@shared/params';
@@ -12,7 +14,7 @@ import { decodeWire, isRawPath } from '@shared/whiteBalance';
 import type { StockCatalog } from '@shared/stocks';
 import { NEW_PHOTO_DEFAULTS, newPhotoSidecar, type NewPhotoDefaults } from '@shared/newPhotoDefaults';
 import { latitudeRequest } from '@shared/latitude';
-import { tz } from '../i18n';
+import i18next, { tz } from '../i18n';
 import { host } from '../host/client';
 import { baseName, dirName, joinPath, platform } from '../platform';
 import { type ExportRecipe, extensionOf, hostFormat, resolveTarget, stem, stockToken } from './recipes';
@@ -48,16 +50,20 @@ export function hostWrites(methods: readonly string[] | undefined): boolean {
   return !!methods?.includes('export_frame');
 }
 
-export async function targetFor(r: ExportRecipe, f: Pick<FrameToExport, 'path' | 'params' | 'dateTaken'>, catalog: StockCatalog) {
+export function exportCaptureDate(metadata?: FileMetadata | null, pair?: PairInfo | null) {
+  return pair ? pair.left?.metadata?.datetime_original || pair.right?.metadata?.datetime_original : metadata?.datetime_original;
+}
+
+export function targetFor(r: ExportRecipe, f: Pick<FrameToExport, 'path' | 'params' | 'dateTaken'>,
+  catalog: StockCatalog, fallbackDate = new Date()) {
   const dir0 = r.folder.kind === 'fixed' ? r.folder.path : dirName(f.path);
   const dir = r.subfolder.trim() ? joinPath(dir0, r.subfolder.trim()) : dir0;
   const name = baseName(f.path).replace(/\.[^.]+$/, '');
-  const date = f.dateTaken ? new Date(f.dateTaken) : new Date();
   const base = stem(r, {
     originalName: name,
     filmStock: stockToken(catalog.stock(f.params.filmStock)?.name ?? f.params.filmStock),
     printStock: f.params.scanFilm ? 'Scan' : stockToken(catalog.stock(f.params.printStock)?.name ?? f.params.printStock),
-    date: Number.isFinite(date.getTime()) ? date : new Date(),
+    date: captureCalendarDay(f.dateTaken) ?? fallbackDate,
   });
   return { dir, base };
 }
@@ -125,7 +131,7 @@ export async function captureExportFrames(
         result.push({ path, frame: structuredClone({ path, session: active?.session, params,
           adjustments: sidecar.adjustments, ...snapshotGeometry(sidecar, params, frozenGate),
           decode: sidecar.decode, gate: frozenGate, native, pair: pairSnapshotFor(pair, params),
-          dateTaken: shots.left?.metadata?.datetime_original ?? shots.right?.metadata?.datetime_original,
+          dateTaken: exportCaptureDate(null, shots),
           scenePlacement: sidecar.placementNeedsFit ? { ...latitudeRequest(params.sceneLatitude), region: pairFitRegion(pair, params.placementIsRight) } : undefined,
           scenePlacementSide: sidecar.placementNeedsFit && params.placementIsRight ? 'right' : undefined,
         }) });
@@ -145,7 +151,7 @@ export async function captureExportFrames(
         path, session: active?.session, params, adjustments: sidecar.adjustments,
         ...snapshotGeometry(sidecar, params, frozenGate),
         decode: sidecar.decode, gate: frozenGate, native,
-        dateTaken: active?.dateTaken ?? info?.metadata.datetime_original,
+        dateTaken: active?.dateTaken ?? exportCaptureDate(active?.metadata ?? info?.metadata),
         scenePlacement: sidecar.placementNeedsFit ? latitudeRequest(params.placementIsRight ? params.sceneLatitudeOther : params.sceneLatitude) : undefined,
       }) });
     } catch (e) {
@@ -210,8 +216,8 @@ export function filePixels(
 
 export function outputFor(r: ExportRecipe, g: Geometry, native: { width: number; height: number }) {
   const o = outputSize(g, native);
-  if (!r.longEdge || r.longEdge >= Math.max(o.width, o.height)) return o;
-  const k = r.longEdge / Math.max(o.width, o.height);
+  if (!r.longEdge||r.format==='di') return o;
+  const k = Math.min(1,r.sizeMode==='megapixels'?Math.sqrt(r.longEdge*1e6/(o.width*o.height)):r.longEdge/(r.sizeMode==='shortEdge'?Math.min(o.width,o.height):Math.max(o.width,o.height)));
   return { width: Math.max(1, Math.round(o.width * k)), height: Math.max(1, Math.round(o.height * k)) };
 }
 
@@ -220,6 +226,9 @@ export interface ExportJob {
   progressId: string;
 }
 export interface ExportControl {
+  nextSuffix?: Map<string, number>;
+  fallbackDate?: Date;
+  protectedSources?: readonly string[];
   tiffOptions?: readonly string[];
   frameOptions?: readonly string[];
   cancelled?: () => boolean;
@@ -231,7 +240,8 @@ let exportSerial = 0;
  * and uses the negative's film-side geometry and placement. */
 function recipeView(r: ExportRecipe, f: FrameToExport, control: ExportControl) {
   const di = r.format === 'di', noFilm = !di && f.noFilm;
-  if (di && f.noFilm) throw new Error('Enable film simulation before exporting a Digital Intermediate.');
+  const refusal = filmExportRefusal(r, f.noFilm);
+  if (refusal) throw new Error(refusal);
   if (noFilm) {
     if (f.pair || isPairPath(f.path) || f.params.filmEdge.pair)
       throw new Error('Export without film simulation is unavailable for half-frame pairs. Enable film simulation.');
@@ -270,30 +280,44 @@ export async function exportFrame(
     } else if (!hostWrites(methods)) {
       throw new Error(tz('This engine does not support complete frame export (export_frame). Update the engine before exporting.', '此引擎不支持完整画面导出（export_frame），请更新引擎后再导出。'));
     }
-    const { dir, base } = await targetFor(r, f, catalog);
+    const { dir, base } = targetFor(r, f, catalog, control.fallbackDate);
     await platform().ensureDir(dir);
-    const target = await resolveTarget(dir, base, extensionOf(r), r.existing, (p) => platform().pathExists(p), joinPath);
-    if (cancelled()) return { kind: 'cancelled' };
-    if (!target) return { kind: 'skipped', path: joinPath(dir, `${base}.${extensionOf(r)}`) };
     const params = fullDelta(f.params, f.gate, catalog);
     const decode = decodeWire(f.decode, isRawPath(f.path));
     const job = { session: f.session ?? '', progressId: `export-${Date.now()}-${++exportSerial}` };
-    control.active?.(job);
-    const res = await host().transport.request(r.format === 'di' ? 'export_cineon' : 'export_frame', {
-      session: f.session, source_path: f.path, params, decode: decode ?? undefined,
-      adjustments: f.adjustments, ...view,
-      pair: f.pair,
-      path: target.path, format: hostFormat(r), quality: r.format === 'jpeg' ? r.quality : undefined,
-      tiff_compression: r.format === 'tiff' || r.format === 'di' ? r.tiffCompression ?? 'none' : undefined,
-      embed_preview: r.format === 'tiff' ? r.embedsPreview ?? false : undefined,
-      color_space: r.colorSpace, long_edge: r.format === 'di' ? 0 : r.longEdge, overwrite: target.overwrite, progress_id: job.progressId,
-    }, { timeoutMs: 1_800_000 });
-    if (res.payload.byteLength) throw new Error(tz('export_frame unexpectedly returned image data.', 'export_frame 意外返回了图像数据。'));
-    const { path, width, height, timings_ms } = res.result;
-    if (typeof path !== 'string' || typeof width !== 'number' || typeof height !== 'number' || width <= 0 || height <= 0)
-      throw new Error(tz('The engine returned invalid export dimensions.', '引擎返回的导出尺寸无效。'));
-    platform().log('info', `export (${hostFormat(r)}, ${width}x${height}) host ms: ${JSON.stringify(timings_ms ?? {})} · TOTAL ${Math.round(performance.now() - started)}`);
-    return { kind: 'written', path, width, height, carriesEdits: r.format !== 'di' };
+    const suffixes = control.nextSuffix ?? new Map<string, number>();
+    const ext = extensionOf(r);
+    for (;;) {
+      const target = await resolveTarget(dir, base, ext, r.existing, p => platform().pathExists(p), joinPath, suffixes);
+      if (cancelled()) return { kind: 'cancelled' };
+      if (!target) return { kind: 'skipped', path: joinPath(dir, `${base}.${ext}`) };
+      if (target.overwrite && (control.protectedSources?.length ?? 0) > 1 && !control.frameOptions?.includes('protected-sources'))
+        throw new Error(tz('Update the engine to protect all originals during batch overwrite.', '请更新引擎以在批量覆盖时保护所有原片。'));
+      control.active?.(job);
+      const res = await host().transport.request(r.format === 'di' ? 'export_cineon' : 'export_frame', renderGroups({
+        session: f.session, source_path: f.path, params, decode: decode ?? undefined,
+        adjustments: f.adjustments, ...view,
+        pair: f.pair,
+        ...(target.overwrite && control.protectedSources ? { protected_sources: control.protectedSources } : {}),
+        path: target.path, format: hostFormat(r), quality: r.format === 'jpeg' || r.format === 'heif' ? r.quality : undefined,
+        tiff_compression: r.format === 'tiff' || r.format === 'di' ? r.tiffCompression ?? 'none' : undefined,
+        embed_preview: r.format === 'tiff' ? r.embedsPreview ?? false : undefined,
+        color_space: r.colorSpace, ...wireSize(r), ...wireHDR(r), overwrite: target.overwrite, progress_id: job.progressId,
+      }), { timeoutMs: 1_800_000 }).catch((error: unknown) => {
+        const failure = error as { code?: string; message?: string };
+        if (r.existing === 'addSuffix' && failure?.code === 'io_error' &&
+            failure.message?.replaceAll('\\', '/') === `destination exists: ${target.path.replaceAll('\\', '/')}`) return null;
+        throw error;
+      });
+      if (!res) { target.advance?.(); continue; }
+      if (res.payload.byteLength) throw new Error(tz('export_frame unexpectedly returned image data.', 'export_frame 意外返回了图像数据。'));
+      const { path, width, height, timings_ms } = res.result;
+      if (typeof path !== 'string' || typeof width !== 'number' || typeof height !== 'number' || width <= 0 || height <= 0)
+        throw new Error(tz('The engine returned invalid export dimensions.', '引擎返回的导出尺寸无效。'));
+      platform().log('info', `export (${hostFormat(r)}, ${width}x${height}) host ms: ${JSON.stringify(timings_ms ?? {})} · TOTAL ${Math.round(performance.now() - started)}`);
+      target.advance?.();
+      return { kind: 'written', path, width, height, carriesEdits: r.format !== 'di' };
+    }
   } catch (e) {
     if (cancelled() && (e as { code?: string }).code === 'cancelled') return { kind: 'cancelled' };
     return { kind: 'failed', message: e instanceof Error ? e.message : String(e) };
@@ -321,7 +345,7 @@ export async function renderProof(
       decode: decodeWire(f.decode, isRawPath(f.path)) ?? undefined,
       adjustments: f.adjustments, ...view, format: r.format === 'di' ? 'di' : hostFormat(r),
       pair: f.pair,
-      color_space: r.colorSpace, long_edge: r.format === 'di' ? 0 : r.longEdge,
+      color_space: r.colorSpace, ...wireSize(r), ...wireHDR(r),
       display, proof_long_edge: Math.max(1, Math.min(4096, Math.ceil(edge))), generation, progress_id: job.progressId,
     });
     return control.cancelled?.() ? null : proof;
@@ -332,4 +356,12 @@ export async function exportCube(printStock: string, suggested: string): Promise
   if (!p) return null;
   const r = await host().exportCube(printStock, p);
   return r.path;
+}
+
+export async function showHDR(frame:FrameToExport,catalog:StockCatalog,headroom:number,follow:boolean,toggle:boolean){
+ const f=structuredClone(frame),view=recipeView(DEFAULT_RECIPES[0]!,f,{});
+ return (await host().transport.request('hdr_view',renderGroups({
+  session:f.session,source_path:f.path,params:fullDelta(f.params,f.gate,catalog),decode:decodeWire(f.decode,isRawPath(f.path))??undefined,
+  adjustments:f.adjustments,...view,pair:f.pair,hdr_headroom:headroom,follow_display:follow,toggle_space:toggle,language:i18next.resolvedLanguage??i18next.language,
+ }),{timeoutMs:1_800_000})).result as {histogram:number[];peak_relative:number;hdr_active:boolean;peak_nits:number;sdr_white_nits:number};
 }

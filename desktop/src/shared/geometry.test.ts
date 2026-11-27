@@ -3,6 +3,8 @@ import {
   GEOMETRY_DEFAULT,
   type Geometry,
   constrained,
+  cropEditGeometry,
+  withAspect,
   decodeGeometry,
   encodeGeometry,
   fits,
@@ -37,6 +39,40 @@ function randomGeometry(r: () => number): Geometry {
 }
 
 describe('geometry', () => {
+  it('locks new crops to the original ratio while preserving explicitly saved framing choices', () => {
+    expect(GEOMETRY_DEFAULT.aspect).toBe('original');
+    expect(decodeGeometry({}).aspect).toBe('original');
+    for (const aspect of ['original', 'free', 'r18x9'] as const) {
+      const crop = withAspect(GEOMETRY_DEFAULT, aspect, image);
+      const saved = decodeGeometry(encodeGeometry({ ...crop, printCrop: crop }));
+      expect(saved.aspect).toBe(aspect);
+      expect(saved.printCrop?.aspect ?? GEOMETRY_DEFAULT.aspect).toBe(aspect);
+    }
+  });
+
+  it('frames the whole rotated source with level crop edges in either orientation', () => {
+    const corners = [{x:0,y:0}, {x:1,y:0}, {x:1,y:1}, {x:0,y:1}];
+    for (const size of [{width:6008,height:4008}, {width:4008,height:6008}, {width:12008,height:8008}])
+      for (const quarterTurns of [0, 1, 2, 3]) for (const flipH of [false, true])
+        for (const angle of [-17, 12]) for (const vertical of [0, 9]) {
+          const g = { ...GEOMETRY_DEFAULT, crop:{x:.19,y:.27,width:.51,height:.45},
+            quarterTurns, flipH, flipV:!flipH, angle, vertical, horizontal:-vertical/2 };
+          const display = cropEditGeometry(g, size);
+          const [tl, tr, br, bl] = corners.map(uv => outputPoint(display, sourcePoint(g, uv, size), size));
+          expect(tl!.y).toBeCloseTo(tr!.y, 9);
+          expect(bl!.y).toBeCloseTo(br!.y, 9);
+          expect(tl!.x).toBeCloseTo(bl!.x, 9);
+          expect(tr!.x).toBeCloseTo(br!.x, 9);
+          expect(tr!.x).toBeGreaterThan(tl!.x);
+          expect(bl!.y).toBeGreaterThan(tl!.y);
+          const frame = corners.map(p => outputPoint(display, p, size));
+          for (const axis of ['x','y'] as const) {
+            expect(Math.min(...frame.map(p => p[axis]))).toBeCloseTo(0, 9);
+            expect(Math.max(...frame.map(p => p[axis]))).toBeCloseTo(1, 9);
+          }
+        }
+  });
+
   it('the shader map is the model map (the canvas shows the exported frame)', () => {
     const r = rng(7);
     for (let i = 0; i < 200; i++) {
@@ -94,8 +130,7 @@ describe('geometry', () => {
     for (const quarterTurns of [0, 1, 2, 3]) for (const flipH of [false, true]) for (const flipV of [false, true])
     for (const prior of [-12, 0, 17]) for (const b of [{ x: .8, y: .6 }, { x: .52, y: .8 }]) {
       const a = { x: .3, y: .3 }, g = straightened({ ...GEOMETRY_DEFAULT, quarterTurns, flipH, flipV }, prior, image);
-      // The crop view displays the whole source at angle zero, including turns/flips.
-      const display = { ...GEOMETRY_DEFAULT, quarterTurns, flipH, flipV };
+      const display = cropEditGeometry(g, image);
       const from = sourcePoint(display, outputPoint(display, a, image), image);
       const to = sourcePoint(display, outputPoint(display, b, image), image);
       const angle = straightenAngle(from, to, image)!;
@@ -121,4 +156,17 @@ describe('geometry', () => {
     expect(json.intendedSize).toEqual([0.5, 0.4]);
     expect(decodeGeometry(json)).toEqual({ ...g, lockedRatio: null });
   });
+});
+
+describe('absolute crop controls on large photographs', () => {
+  for (const size of [{width:6008,height:4008},{width:12008,height:8008}]) {
+    it('restores the full frame after ratio and angle changes at '+size.width, async () => {
+      const {GEOMETRY_DEFAULT,withAspect,withRotationDegrees,outputSize}=await import('./geometry');
+      let g=withAspect(GEOMETRY_DEFAULT,'cinema',size);
+      for(const angle of [12,-7,3,0])g=withRotationDegrees(g,angle,size);
+      g=withAspect(withAspect(g,'square',size),'original',size);
+      expect(outputSize(g,size)).toEqual(size);
+      expect(g.crop).toEqual(GEOMETRY_DEFAULT.crop);
+    });
+  }
 });

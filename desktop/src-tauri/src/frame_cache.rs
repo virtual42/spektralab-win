@@ -4,13 +4,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, FileTimes, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Write, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_IMAGE: usize = 64 * 1024 * 1024;
+const MAX_IMAGE: usize = 512 * 1024 * 1024;
 const MAX_HEADER: usize = 1024 * 1024;
 const DEFAULT_CAP: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_CAP: u64 = 64 * 1024 * 1024 * 1024;
@@ -125,6 +125,11 @@ impl FrameCache {
         self.directory(&preferences).store(key, metadata, payload, preferences.cap_bytes)
     }
 
+    pub fn region(&self, key: &str, bounds: [f64;4]) -> Result<Option<(Value,Vec<u8>)>,String> {
+        let preferences=self.preferences.lock().map_err(|e|e.to_string())?;
+        self.directory(&preferences).region(key,bounds,preferences.cap_bytes)
+    }
+
     pub fn load(&self, key: &str) -> Result<Option<(Value, Vec<u8>)>, String> {
         let preferences = self.preferences.lock().map_err(|e| e.to_string())?;
         self.directory(&preferences).load(key, preferences.cap_bytes)
@@ -152,10 +157,44 @@ fn plain(md: &fs::Metadata) -> bool {
     true
 }
 fn owned(name: &str) -> bool {
-    name.len()==69 && name.ends_with(".spfc") && name[..64].bytes().all(|b| b.is_ascii_hexdigit())
+    name.len()==69 && name.ends_with(".spfc") && name.as_bytes()[..64].iter().all(|b| b.is_ascii_hexdigit())
 }
 fn digest(data: &[u8]) -> String { format!("{:x}", Sha256::digest(data)) }
 fn ticks(time: SystemTime) -> String { time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string() }
+
+#[cfg(windows)]
+fn file_revision(file: &File, _metadata: &fs::Metadata) -> std::io::Result<Value> {
+    use crate::files::windows_attributes::{change_time, identity};
+    if let (Some(change), Some(id)) = (change_time(file), identity(file)) {
+        return Ok(json!({"id":id, "change":change}));
+    }
+    // This key is requested on interactive edits too. On an unsupported
+    // volume a cache miss is preferable to hashing an entire RAW per edit.
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No reliable source revision on this volume"))
+}
+
+#[cfg(unix)]
+fn file_revision(_file: &File, metadata: &fs::Metadata) -> std::io::Result<Value> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(json!({"volume":metadata.dev(), "inode":metadata.ino(),
+              "change":[metadata.ctime(), metadata.ctime_nsec()]}))
+}
+
+fn source_identity(path: &Path) -> Result<Value, String> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        OpenOptions::new().access_mode(0x80).share_mode(7).open(path)
+    };
+    #[cfg(unix)]
+    let file = File::open(path);
+    let file = file.map_err(|e| e.to_string())?;
+    let md = file.metadata().map_err(|e| e.to_string())?;
+    if !md.is_file() { return Err("Cache source is not a file".into()); }
+    let revision = file_revision(&file, &md).map_err(|e| e.to_string())?;
+    Ok(json!({"path":crate::files::standardized(path), "size":md.len(),
+        "modified":ticks(md.modified().map_err(|e| e.to_string())?), "revision":revision}))
+}
 
 /// Keys include current filesystem identity, never a stale frontend stat.
 pub fn key(descriptor: &Value, engine: &str) -> Result<String,String> {
@@ -166,16 +205,18 @@ pub fn key(descriptor: &Value, engine: &str) -> Result<String,String> {
     for source in sources {
         let path=PathBuf::from(source.as_str().ok_or("Invalid cache source")?);
         if !path.is_absolute() { return Err("Cache sources must be absolute".into()); }
-        let md=fs::metadata(&path).map_err(|e|e.to_string())?;
-        if !md.is_file() { return Err("Cache source is not a file".into()); }
-        identities.push(json!({"path":crate::files::standardized(&path),"size":md.len(),
-            "modified":ticks(md.modified().map_err(|e|e.to_string())?),
-            "created":md.created().ok().map(ticks),"identity":crate::files::identity(&path)}));
+        let original = crate::library::resolve_variant(&path)?;
+        if original != path {
+            identities.push(json!({"variant_source":source_identity(&original)?}));
+        }
+        identities.push(source_identity(&path)?);
     }
-    let bytes=serde_json::to_vec(&json!({"schema":1,"engine":engine,"sources":identities,
+    // Hash the full configuration as a stream. A large set of masks changes the
+    // identity without increasing the size of an on-disk cache header.
+    let mut hash=Sha256::new();
+    serde_json::to_writer(&mut hash,&json!({"schema":3,"engine":engine,"sources":identities,
         "kind":descriptor["kind"],"configuration":descriptor["configuration"]})).map_err(|e|e.to_string())?;
-    if bytes.len()>MAX_HEADER { return Err("Cache key exceeds limit".into()); }
-    Ok(digest(&bytes))
+    Ok(format!("{:x}",hash.finalize()))
 }
 
 fn valid_image(header: &Value, bytes: usize) -> bool {
@@ -223,13 +264,60 @@ impl CacheDirectory {
         if key.len()!=64||!key.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid cache key".into());}
         if cap == 0 || !valid_image(metadata,payload.len()){return Ok(false);}
         self.prepare()?;
-        let h=serde_json::to_vec(&json!({"version":1,"key":key,"checksum":digest(payload),"metadata":metadata})).map_err(|e|e.to_string())?;
+        let row=metadata["image"]["width"].as_u64().unwrap() as usize * if metadata["image"]["format"]=="rgba16" {8} else {4};
+        let stripes:Vec<String>=payload.chunks(row*128).map(digest).collect();
+        let h=serde_json::to_vec(&json!({"version":2,"key":key,"checksum":digest(payload),"stripe_rows":128,"stripes":stripes,"metadata":metadata})).map_err(|e|e.to_string())?;
         if h.len()>MAX_HEADER || payload.len()as u64+h.len()as u64+12>cap{return Ok(false);}
         let mut head=Vec::with_capacity(h.len()+12);head.extend_from_slice(b"SPFC");head.extend_from_slice(&(h.len()as u32).to_le_bytes());
         head.extend_from_slice(&(payload.len()as u32).to_le_bytes());head.extend_from_slice(&h);
         let path=self.dir.join(format!("{key}.spfc"));
         if fs::symlink_metadata(&path).is_ok_and(|md|!plain(&md)){return Err("Cache entry is not a plain file".into());}
         atomic(&path,&head,payload)?;self.trim(cap)?;Ok(true)
+    }
+    // Read only intersecting, independently authenticated scanline tiles.
+    // No full-frame allocation is needed to revisit a zoomed photograph.
+    fn region(&self,key:&str,bounds:[f64;4],cap:u64)->Result<Option<(Value,Vec<u8>)>,String>{
+        if key.len()!=64 || !key.bytes().all(|b|b.is_ascii_hexdigit()) || bounds.iter().any(|v|!v.is_finite()) {return Err("Invalid detail request".into());}
+        if cap==0{return Ok(None)}
+        self.prepare()?; let path=self.dir.join(format!("{key}.spfc"));
+        let Ok(md)=fs::symlink_metadata(&path)else{return Ok(None)};
+        if !md.is_file()||!plain(&md){return Ok(None)}
+        let read=(||->Result<Option<(Value,Vec<u8>)>,String>{
+            let mut f=OpenOptions::new().read(true).write(true).open(&path).map_err(|e|e.to_string())?;
+            let mut prefix=[0;12];f.read_exact(&mut prefix).map_err(|e|e.to_string())?;
+            let hl=u32::from_le_bytes(prefix[4..8].try_into().unwrap())as usize;
+            let bytes=u32::from_le_bytes(prefix[8..12].try_into().unwrap())as usize;
+            if &prefix[..4]!=b"SPFC"||hl>MAX_HEADER||bytes>MAX_IMAGE||md.len()!=(12+hl+bytes)as u64{return Err("Detail bounds".into())}
+            let mut raw=vec![0;hl];f.read_exact(&mut raw).map_err(|e|e.to_string())?;
+            let h:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            if h["version"]==1{return Ok(None)} // Old previews remain readable by load().
+            if h["version"]!=2||h["key"]!=key||h["stripe_rows"]!=128||!valid_image(&h["metadata"],bytes){return Err("Detail schema".into())}
+            let iw=h["metadata"]["image"]["width"].as_u64().unwrap()as usize;
+            let ih=h["metadata"]["image"]["height"].as_u64().unwrap()as usize;
+            let bpp=if h["metadata"]["image"]["format"]=="rgba16"{8}else{4};
+            let x=(bounds[0].clamp(0.,1.)*iw as f64).floor()as usize;
+            let y=(bounds[1].clamp(0.,1.)*ih as f64).floor()as usize;
+            let right=(bounds[2].clamp(0.,1.)*iw as f64).ceil()as usize;
+            let bottom=(bounds[3].clamp(0.,1.)*ih as f64).ceil()as usize;
+            if right<=x||bottom<=y{return Ok(None)}
+            let w=right-x;let height=bottom-y;
+            if w*height*bpp>128*1024*1024{return Ok(None)}
+            let hashes=h["stripes"].as_array().ok_or("Missing detail checksums")?;
+            if hashes.len()!=ih.div_ceil(128){return Err("Detail checksum count".into())}
+            let row=iw*bpp;let mut out=vec![0;w*height*bpp];
+            for tile in y/128..=(bottom-1)/128 {
+                let start=tile*128;let end=(start+128).min(ih);
+                f.seek(SeekFrom::Start((12+hl+start*row)as u64)).map_err(|e|e.to_string())?;
+                let mut data=vec![0;(end-start)*row];f.read_exact(&mut data).map_err(|e|e.to_string())?;
+                if hashes[tile].as_str()!=Some(digest(&data).as_str()){return Err("Detail checksum".into())}
+                for sy in start.max(y)..end.min(bottom) {let src=(sy-start)*row+x*bpp;let dest=(sy-y)*w*bpp;out[dest..dest+w*bpp].copy_from_slice(&data[src..src+w*bpp]);}
+            }
+            let mut meta=h["metadata"].clone();meta["image"]["width"]=json!(w);meta["image"]["height"]=json!(height);
+            meta["region"]=json!([x as f64/iw as f64,y as f64/ih as f64,w as f64/iw as f64,height as f64/ih as f64]);
+            let _=f.set_times(FileTimes::new().set_modified(SystemTime::now()));
+            Ok(Some((meta,out)))
+        })();
+        match read{Ok(v)=>Ok(v),Err(_)=>{let _=fs::remove_file(path);Ok(None)}}
     }
     fn load(&self,key:&str,cap:u64)->Result<Option<(Value,Vec<u8>)>,String>{
         if key.len()!=64||!key.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid cache key".into());}
@@ -246,7 +334,7 @@ impl CacheDirectory {
             if h>MAX_HEADER||p>MAX_IMAGE||md.len()!=(12+h+p)as u64{return Err("Cache bounds".into());}
             let mut header=vec![0;h];f.read_exact(&mut header).map_err(|e|e.to_string())?;
             let header:Value=serde_json::from_slice(&header).map_err(|e|e.to_string())?;
-            if header["version"]!=1||header["key"]!=key||!valid_image(&header["metadata"],p){return Err("Cache schema".into());}
+            if !matches!(header["version"].as_u64(),Some(1|2))||header["key"]!=key||!valid_image(&header["metadata"],p){return Err("Cache schema".into());}
             let mut payload=vec![0;p];f.read_exact(&mut payload).map_err(|e|e.to_string())?;
             if header["checksum"].as_str()!=Some(digest(&payload).as_str()){return Err("Cache checksum".into());}
             let _=f.set_times(FileTimes::new().set_modified(SystemTime::now()));
@@ -275,6 +363,50 @@ pub fn engine_fingerprint(program:&Path,resources:&Path)->Result<String,String>{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]
+    fn in_place_edits_invalidate_each_source_even_with_preserved_mtime() {
+        let root = std::env::temp_dir().join(format!("spk-cache-revision-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("original.tif");
+        let other = root.join("other.tif");
+        let variant = root.join("copy.spkvariant");
+        fs::write(&original, b"red").unwrap();
+        fs::write(&other, b"sky").unwrap();
+        fs::write(&variant, json!({"kind":"spektralab-variant","version":1,"source":original}).to_string()).unwrap();
+        let sources = [json!([original]), json!([variant]), json!([other, original])];
+        let keys = || sources.iter().map(|paths| {
+            key(&json!({"kind":"print","sources":paths,"configuration":{}}), "engine").unwrap()
+        }).collect::<Vec<_>>();
+        let before = keys();
+        let modified = fs::metadata(&original).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut file = OpenOptions::new().write(true).open(&original).unwrap();
+        file.write_all(b"ice").unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        let after = keys();
+        assert_eq!(modified, fs::metadata(&original).unwrap().modified().unwrap());
+        assert!(before.iter().zip(&after).all(|(a,b)| a != b));
+        assert_eq!(after, keys());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn detail_tiles_are_exact_bounded_and_independently_verified(){
+        let root=std::env::temp_dir().join(format!("spk-cache-detail-{}",std::process::id()));fs::create_dir_all(&root).unwrap();
+        let cache=FrameCache::new(root.join("frames"),root.join("settings.json"));
+        let key=digest(b"detail");let image=json!({"image":{"width":32,"height":400,"format":"rgba16","colorSpace":"Display P3"}});
+        let pixels:Vec<u8>=(0..32*400*8).map(|i|(i%251)as u8).collect();assert!(cache.store(&key,&image,&pixels).unwrap());
+        let (meta,region)=cache.region(&key,[0.25,0.3,0.75,0.7]).unwrap().unwrap();
+        assert_eq!(meta["image"]["width"],16);assert_eq!(meta["image"]["height"],160);
+        for row in 0..160 {assert_eq!(&region[row*16*8..(row+1)*16*8],&pixels[((row+120)*32+8)*8..((row+120)*32+24)*8]);}
+        let path=root.join("frames").join(format!("{key}.spfc"));let mut raw=fs::read(&path).unwrap();
+        // Damage a tile outside the visible region. Reading the first tile
+        // succeeds; reading the damaged tile rejects and evicts the entry.
+        *raw.last_mut().unwrap()^=1;fs::write(&path,raw).unwrap();
+        assert!(cache.region(&key,[0.,0.,1.,0.1]).unwrap().is_some());
+        assert!(cache.region(&key,[0.,0.9,1.,1.]).unwrap().is_none());assert!(!path.exists());
+        assert!(cache.region(&key,[f64::NAN,0.,1.,1.]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn persistence_eviction_corruption_and_source_identity(){
         let root=std::env::temp_dir().join(format!("spk-cache-test-{}-{}",std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));
         fs::create_dir_all(&root).unwrap();

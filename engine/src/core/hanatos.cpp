@@ -17,6 +17,49 @@ constexpr double kSqrt2Pi = 2.50662827463100050242;
 // `_HANATOS2025_MAX_CORRECTION_STOPS`, the bound the surface fit was made with.
 constexpr double kMaxCorrectionStops = 2.0;
 
+// Input OKLCh compresses at unit Y against the spectral locus. The same
+// boundary applies to every film, independently of its reference illuminant.
+struct OklchLocus {
+    Vec boundary;
+    Mat3 xyz_lms, lms_lab, lab_lms, lms_xyz;
+
+    bool load(const Blob& blob, std::string& error) {
+        auto matrix = [&](const char* name, Mat3& m) {
+            Vec values;
+            if (!blob.get(name, values, error) || values.size() != 9) return false;
+            m = Mat3::from_row_major(values.data());
+            return true;
+        };
+        return blob.get("gamut/input/oklch", boundary, error) && boundary.size() == kCmaxNL*kCmaxNH &&
+            matrix("gamut/ok_xyz_lms", xyz_lms) && matrix("gamut/ok_lms_lab", lms_lab) &&
+            matrix("gamut/ok_lms_lab_inv", lab_lms) && matrix("gamut/ok_xyz_lms_inv", lms_xyz);
+    }
+
+    void compress(const double xy[2], const double knee[3], double out[2]) const {
+        constexpr double pi = 3.14159265358979323846;
+        const double y = std::max(xy[1], 1e-12);
+        double xyz[3] = {xy[0]/y, 1, (1-xy[0]-xy[1])/y}, lms[3], lab[3];
+        xyz_lms.apply(xyz, lms);
+        for (double& v : lms) v = std::cbrt(v);
+        lms_lab.apply(lms, lab);
+        const double c = std::hypot(lab[1], lab[2]);
+        const double h = (std::atan2(lab[2], lab[1]) + pi) * (kCmaxNH / (2*pi));
+        const double l = std::clamp((lab[0] - 0.05)/0.95, 0.0, 1.0) * (kCmaxNL-1);
+        const size_t hi = size_t(std::floor(h)) % kCmaxNH, li = std::min(size_t(l), kCmaxNL-2);
+        auto row = [&](size_t i) {
+            return std::lerp(boundary[i*kCmaxNH+hi], boundary[i*kCmaxNH+(hi+1)%kCmaxNH], h-std::floor(h));
+        };
+        const double limit = std::max(std::lerp(row(li), row(li+1), l-li), 1e-9);
+        const double scale = c > 0 ? reinhard_knee(c/limit,knee[0],knee[1],knee[2])*limit/c : 1.0;
+        lab[1] *= scale; lab[2] *= scale;
+        lab_lms.apply(lab, lms);
+        for (double& v : lms) v = v*v*v;
+        lms_xyz.apply(lms, xyz);
+        const double sum = std::max(xyz[0]+xyz[1]+xyz[2], 1e-12);
+        out[0] = xyz[0]/sum; out[1] = xyz[1]/sum;
+    }
+};
+
 double clip01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
 
 // Jakob & Hanika 2019's algebraic sigmoid, bounded to +/- max_val.
@@ -200,6 +243,27 @@ bool film_sensitivity(const Colour& colour, const Blob& blob, const Profile& fil
     return true;
 }
 
+bool mallett_matrix(const Colour& colour, const Blob& blob, const Profile& film,
+                    const Vec& sensitivity, const std::string& input_space, Mat3& out, std::string& error) {
+    Vec illuminant;
+    Mat3 to_srgb;
+    if (!standard_illuminant(colour, blob, film.info.reference_illuminant, illuminant, error) ||
+        !colour.matrix_RGB_to_RGB(input_space, "sRGB", "CAT02", to_srgb, error)) return false;
+    const Vec& basis = colour.mallett_srgb_basis();
+    Mat3 response = Mat3::diag(0, 0, 0);
+    double grey_green = 0.0;
+    for (size_t l = 0; l < illuminant.size(); ++l) {
+        grey_green += 0.184 * illuminant[l] * sensitivity[3*l+1];
+        for (int c = 0; c < 3; ++c)
+            for (int k = 0; k < 3; ++k)
+                response.m[c][k] += illuminant[l] * basis[3*l+k] * sensitivity[3*l+c];
+    }
+    if (!(grey_green > 0)) { error = "Mallett basis has no green midgrey response"; return false; }
+    for (auto& row : response.m) for (double& v : row) v /= grey_green;
+    out = response * to_srgb;
+    return true;
+}
+
 bool tc_b_matrix(const Colour& colour, const Blob& blob, const std::string& color_space,
                  const std::string& reference_illuminant, Mat3& out, std::string& error) {
     Vec sd;
@@ -324,13 +388,17 @@ bool build_tc_lut(const Colour& colour, const Blob& blob, const Profile& film,
     Vec locus;
     spectral_locus_xy(colour, locus);
 
+    OklchLocus oklch;
+    const bool perceptual = compress.algorithm == "oklch";
+    if (perceptual && !oklch.load(blob, error)) return false;
     Vec remapped(out.size(), 0.0);
     for (size_t i = 0; i < side; ++i)
         for (size_t j = 0; j < side; ++j) {
             const double tc[2] = {double(i) / double(side - 1), double(j) / double(side - 1)};
             double xy[2], compressed[2], tc2[2];
             quad2tri(tc, xy);
-            compress_xy_radial(xy, ref_xy, locus, compress.knee[0], compress.knee[1], compress.knee[2], compressed);
+            if (perceptual) oklch.compress(xy, compress.knee, compressed);
+            else compress_xy_radial(xy, ref_xy, locus, compress.knee[0], compress.knee[1], compress.knee[2], compressed);
             tri2quad(compressed, tc2);
             const double ci = tc2[0] * double(side - 1), cj = tc2[1] * double(side - 1);
             for (int c = 0; c < 3; ++c)

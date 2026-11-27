@@ -29,6 +29,19 @@ beforeEach(async () => {
 });
 
 describe('bounded recent display pictures', () => {
+  it('makes all visible native tiles available immediately and persists each in the background', async () => {
+    const pending: Array<() => void> = [];
+    fake.invoke.mockImplementation(async (method: string) => {
+      if (method === 'frame_cache_write') { await new Promise<void>(resolve => pending.push(resolve)); return true; }
+    });
+    for (const n of [1, 2, 3]) cache.cacheNativeTile(key(n), image(n));
+    expect([1, 2, 3].map(n => cache.peekDisplayCache(key(n))?.data[0])).toEqual([1, 2, 3]);
+    for (const _ of [1, 2, 3]) {
+      await vi.waitFor(() => expect(pending).toHaveLength(1));
+      pending.shift()!();
+    }
+    expect(fake.invoke.mock.calls.filter(([op]) => op === 'frame_cache_write')).toHaveLength(3);
+  });
   it('makes a completed render available synchronously before disk writing finishes', async () => {
     const disk = deferred<void>(); fake.invoke.mockReturnValue(disk.promise);
     const picture = image();
@@ -159,6 +172,17 @@ describe('bounded display writeback', () => {
     first.resolve(true);
     expect(await a).toBe(true);
     expect(await c).toBe(true);
+  });
+
+  it('preserves a queued finished fit when background thumbnail writes arrive', async () => {
+    const first = deferred<boolean>(); fake.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(true);
+    const active = cache.writeDisplayCache(key(1), image(1), { retain: false });
+    const fit = cache.writeDisplayCache(key(2), image(2), { retain: false, finishedFit: true });
+    const thumb = cache.writeDisplayCache(key(3), image(3), { retain: false });
+    first.resolve(true);
+    expect(await fit).toBe(true);
+    expect(await active).toBe(true);
+    expect(await thumb).toBe(false);
   });
 
   it('checks RAM at active completion rather than remembering that it was initially retained', async () => {

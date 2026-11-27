@@ -2,7 +2,9 @@
 // colour space, size, naming, folder and what to do about an existing file.
 // Pure; `recipes.test.ts` pins the naming.
 
-export type ExportFormat = 'jpeg' | 'png' | 'tiff' | 'di';
+import { tz } from '../i18n';
+
+export type ExportFormat = 'jpeg' | 'png' | 'tiff' | 'di' | 'heif';
 export type ExportSpace = 'sRGB' | 'display-p3' | 'prophoto' | 'adobe-rgb' | 'rec2020';
 export const EXPORT_SPACES: { value: ExportSpace; label: string }[] = [
   { value: 'sRGB', label: 'sRGB' }, { value: 'display-p3', label: 'Display P3' },
@@ -20,11 +22,14 @@ export interface ExportRecipe {
   bitDepth: 8 | 16;
   colorSpace: ExportSpace;
   quality: number;
+  hdr?: boolean;
+  hdrHeadroom?: number;
   /** Absent in older recipes: uncompressed and no extra preview page. */
   tiffCompression?: 'none' | 'lzw';
   embedsPreview?: boolean;
   /** 0 = the frame's own size. */
   longEdge: number;
+  sizeMode?: 'longEdge' | 'shortEdge' | 'megapixels';
   folder: { kind: 'besideOriginal' } | { kind: 'fixed'; path: string };
   subfolder: string;
   existing: ExistingPolicy;
@@ -40,11 +45,12 @@ export const DEFAULT_RECIPES: ExportRecipe[] = [
   { id: 'di', name: 'Digital Intermediate', format: 'di', bitDepth: 16, colorSpace: 'display-p3', quality: 100, longEdge: 0, folder: { kind: 'besideOriginal' }, subfolder: '_prints', existing: 'addSuffix', naming: naming() },
 ];
 
-export const extensionOf = (r: ExportRecipe) => (r.format === 'jpeg' ? 'jpg' : r.format === 'png' ? 'png' : 'tif');
+export const extensionOf = (r: ExportRecipe) => (r.format === 'jpeg' ? 'jpg' : r.format === 'png' ? 'png' : r.format === 'heif' ? 'heic' : 'tif');
 
 /** The host's `format` for a recipe. PNG is 8-bit only on this host. */
-export function hostFormat(r: ExportRecipe): 'tiff16' | 'tiff8' | 'jpeg' | 'png' {
+export function hostFormat(r: ExportRecipe): 'tiff16' | 'tiff8' | 'jpeg' | 'png' | 'heif' {
   if (r.format === 'jpeg') return 'jpeg';
+  if (r.format === 'heif') return 'heif';
   if (r.format === 'png') return 'png';
   return r.bitDepth === 8 ? 'tiff8' : 'tiff16';
 }
@@ -83,6 +89,7 @@ export function stem(r: ExportRecipe, c: NameContext): string {
 export const stockToken = (name: string) => name.replace(/^(Kodak|Fujifilm|Fuji)\s+(Professional\s+)?/, '').replace(/\s+/g, '_');
 
 /** The next free name under the policy: `x.jpg`, `x-2.jpg`, `x-3.jpg`… */
+export interface ExportTarget { path: string; overwrite: boolean; advance?: () => void }
 export async function resolveTarget(
   dir: string,
   base: string,
@@ -90,14 +97,20 @@ export async function resolveTarget(
   policy: ExistingPolicy,
   exists: (p: string) => Promise<boolean>,
   join: (d: string, n: string) => string,
-): Promise<{ path: string; overwrite: boolean } | null> {
+  nextSuffix?: Map<string, number>,
+): Promise<ExportTarget | null> {
   const first = join(dir, `${base}.${ext}`);
-  if (!(await exists(first))) return { path: first, overwrite: false };
-  if (policy === 'overwrite') return { path: first, overwrite: true };
-  if (policy === 'skip') return null;
-  for (let i = 2; i < 10000; i++) {
-    const p = join(dir, `${base}-${i}.${ext}`);
-    if (!(await exists(p))) return { path: p, overwrite: false };
+  if (policy !== 'addSuffix') {
+    const taken = await exists(first);
+    return taken && policy === 'skip' ? null : { path: first, overwrite: taken };
+  }
+  const key = /^(?:[a-z]:[\\/]|\\\\)/i.test(first) ? first.replaceAll('\\', '/') : first;
+  for (let i = nextSuffix?.get(key) ?? 1; i < 10000; i++) {
+    const path = i === 1 ? first : join(dir, `${base}-${i}.${ext}`);
+    if (!(await exists(path))) {
+      // Only a completed write (or a confirmed competing writer) consumes the name.
+      return { path, overwrite: false, ...(nextSuffix && { advance: () => nextSuffix.set(key, i + 1) }) };
+    }
   }
   return null;
 }
@@ -113,6 +126,11 @@ export function decodeRecipes(raw: unknown): ExportRecipe[] {
     out.push({
       ...base,
       ...o,
+      format: ['jpeg','png','tiff','di','heif'].includes(o.format??'') ? o.format! : base.format,
+      ...(o.hdr!==undefined?{hdr:o.hdr===true&&(o.format==='jpeg'||o.format==='heif')}:{}),
+      ...(o.hdrHeadroom!==undefined?{hdrHeadroom:typeof o.hdrHeadroom==='number'&&Number.isFinite(o.hdrHeadroom)?Math.max(1.1,Math.min(16,o.hdrHeadroom)):4}:{}),
+      ...(o.sizeMode!==undefined?{sizeMode:['longEdge','shortEdge','megapixels'].includes(o.sizeMode)?o.sizeMode:'longEdge'}:{}),
+      longEdge:typeof o.longEdge==='number'&&Number.isFinite(o.longEdge)?Math.max(0,Math.min(o.longEdge,o.sizeMode==='megapixels'?256:65536)):0,
       id: typeof o.id === 'string' ? o.id : `r${out.length}`,
       ...(o.tiffCompression !== undefined ? { tiffCompression: o.tiffCompression === 'lzw' ? 'lzw' : 'none' } : {}),
       ...(o.embedsPreview !== undefined ? { embedsPreview: o.embedsPreview === true } : {}),
@@ -155,5 +173,39 @@ export function editRecipe(recipes: ExportRecipe[], current: number, patch: Part
 export function recipeSummary(r: ExportRecipe): string {
   if (r.format === 'di') return 'Digital Intermediate';
   const space = EXPORT_SPACES.find((space) => space.value === r.colorSpace)?.label ?? r.colorSpace;
-  return `${r.format.toUpperCase()} · ${r.bitDepth} bit · ${space}`;
+  return `${r.format.toUpperCase()}${r.hdr ? " HDR" : ""} · ${r.bitDepth} bit · ${space}`;
 }
+
+/** The native writer resolves size after all geometry, equally for proof and batch. */
+export function wireSize(r:ExportRecipe){
+  if(r.format==='di')return {long_edge:0};
+  return r.sizeMode==='shortEdge'?{long_edge:0,short_edge:r.longEdge}:r.sizeMode==='megapixels'?{long_edge:0,megapixels:r.longEdge}:{long_edge:r.longEdge};
+}
+export function filmExportRefusal(r: ExportRecipe, noFilm: boolean): string | null {
+  if (!noFilm) return null;
+  if (r.format === 'di') return tz('Enable film simulation before exporting a Digital Intermediate.', '请启用胶片模拟后再导出数字中间片。');
+  if (wireHDR(r).hdr) return tz('Turn off the HDR gain map or enable film simulation for this photo.', '请关闭 HDR 增益图，或为这张照片启用胶片模拟。');
+  return null;
+}
+
+export function estimateFileBytes(r:ExportRecipe,size:{width:number;height:number}):[number,number]{
+  const raw = size.width * size.height * 3, overhead = 32768;
+  if (r.format === 'tiff' || r.format === 'di') {
+    const main = raw * (r.format === 'di' || r.bitDepth === 16 ? 2 : 1);
+    const scale = Math.min(1, 2048 / Math.max(size.width, size.height));
+    const preview = r.format === 'di' || r.embedsPreview
+      ? 3 * Math.max(1, Math.round(size.width * scale)) * Math.max(1, Math.round(size.height * scale)) : 0;
+    const bytes = main + preview;
+    if (r.tiffCompression !== 'lzw') return [bytes, bytes + overhead];
+    // A flat strip can shrink to well below 1%. With a fresh dictionary the
+    // nth code consumes at most n bytes; codes have widths from 9 to 12 bits.
+    // The upper estimate also allows for dictionary clears and TIFF headers.
+    const minCodes = Math.ceil((Math.sqrt(1 + 8 * bytes) - 1) / 2);
+    return [Math.ceil(minCodes * 9 / 8), Math.ceil(bytes * 1.51) + overhead];
+  }
+  if(r.format==='png')return [raw*.2+overhead,raw+overhead];
+  const ratio=.03+.62*Math.pow(Math.max(1,Math.min(100,r.quality))/100,3);
+  return [raw*ratio*.5+overhead,raw*ratio*1.6+overhead];
+}
+
+export function wireHDR(r:ExportRecipe){return {hdr:!!r.hdr&&(r.format==='jpeg'||r.format==='heif'),hdr_headroom:r.hdrHeadroom??4};}

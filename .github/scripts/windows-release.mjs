@@ -21,6 +21,15 @@ export function releaseInfo(root) {
   return { version, tag: 'spektralab-windows-v' + version, title: version.split('-')[1] };
 }
 
+export function portableAssets(version, files) {
+  const stem = `SpektraLab-${version}-windows-x64-classic`;
+  const expected = [stem + '-portable.zip', stem + '-offline-portable.zip'];
+  if (files.length !== expected.length || !expected.every(name => files.includes(name))) {
+    throw Error('Expected both portable ZIPs for ' + version + ' and no other application artifacts');
+  }
+  return expected;
+}
+
 export function checkExistingRelease(release, commit, hashes) {
   if (!release.draft) throw Error('Release is already public; publish a new version instead of replacing it');
   if (release.target_commitish !== commit) throw Error('Draft belongs to another source commit');
@@ -38,8 +47,8 @@ export function findRelease(releases, tag) {
 }
 
 async function main() {
-  if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.GITHUB_REF !== 'refs/heads/Windows_Linux') {
-    throw Error('Publishing requires an explicit dispatch from Windows_Linux');
+  if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.GITHUB_REF !== 'refs/heads/spektralab-win') {
+    throw Error('Publishing requires an explicit dispatch from spektralab-win');
   }
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const { version, tag, title } = releaseInfo(root);
@@ -51,30 +60,19 @@ async function main() {
   const option = process.argv.indexOf('--artifacts');
   if (option < 0 || !process.argv[option + 1]) throw Error('--artifacts is required');
   const artifacts = resolve(process.argv[option + 1]);
-  const files = readdirSync(artifacts);
-  const installers = files.filter((file) => file.endsWith('-setup.exe'));
-  const portables = files.filter((file) => file === 'SpektraLab-' + version + '-windows-x64-portable.zip');
-  if (installers.length !== 1 || portables.length !== 1) throw Error('Expected exactly one installer and the versioned portable ZIP');
-  const portableName = portables[0].slice(0, -4);
-  const portableManifest = JSON.parse(execFileSync('unzip', ['-p', join(artifacts, portables[0]), portableName + '/BUILD-MANIFEST.json'], { encoding: 'utf8' }));
-  if (portableManifest.commit !== commit || portableManifest.version !== version) throw Error('Portable ZIP belongs to another build');
-  for (const path of ['spektralab.exe', 'spektralab-host.exe']) {
-    const expected = portableManifest.files.find((file) => file.path.toLowerCase() === path);
-    const bytes = execFileSync('unzip', ['-p', join(artifacts, portables[0]), portableName + '/' + expected?.path], { maxBuffer: 128 * 1024 * 1024 });
-    if (!expected || createHash('sha256').update(bytes).digest('hex') !== expected.sha256) throw Error('Portable executable differs from its manifest');
-  }
+  const portables = portableAssets(version, readdirSync(artifacts));
+  execFileSync('python3', [join(root,'.github/scripts/windows_portable.py'),'verify',
+    '--output',artifacts,'--commit',commit,'--require-clean'], {stdio:'inherit'});
   const notesSource = join(root, 'desktop/docs/releases', title + '.md');
   if (!existsSync(notesSource)) throw Error('Release notes are missing');
   const out = join(root, 'build/windows-release', version);
   if (existsSync(out)) throw Error('Release staging already exists');
   mkdirSync(out, { recursive: true });
-  const installer = 'SpektraLab-' + version + '-windows-x64-setup.exe';
-  cpSync(join(artifacts, installers[0]), join(out, installer));
-  cpSync(join(artifacts, portables[0]), join(out, portables[0]));
+  for (const name of portables) cpSync(join(artifacts,name), join(out,name));
   const source = 'SpektraLab-' + version + '-source.zip';
   execFileSync('git', ['archive', '--format=zip', '--prefix=SpektraLab/', '--output=' + join(out, source), commit], { cwd: root });
   const hashes = new Map();
-  for (const name of [installer, portables[0], source]) hashes.set(name, createHash('sha256').update(readFileSync(join(out, name))).digest('hex'));
+  for (const name of [...portables, source]) hashes.set(name, createHash('sha256').update(readFileSync(join(out, name))).digest('hex'));
   const run = 'https://github.com/' + repository + '/actions/runs/' + process.env.GITHUB_RUN_ID;
   const manifest = 'SpektraLab-' + version + '-BUILD.json';
   writeFileSync(join(out, manifest), JSON.stringify({ version, tag, title, commit, run, assets: Object.fromEntries(hashes) }, null, 2) + '\n');

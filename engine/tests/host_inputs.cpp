@@ -1,6 +1,7 @@
 #include "image_io.hpp"
 #include "input_formats.hpp"
 #include "platform.hpp"
+#include "core/json.hpp"
 #include <OpenEXR/ImfOutputFile.h>
 #include <OpenEXR/ImfHeader.h>
 #include <OpenEXR/ImfChannelList.h>
@@ -82,6 +83,17 @@ int main(int argc,char** argv) {
             "EXR matrix/sample mismatch at "+std::to_string(i)+": "+std::to_string(image.rgb[i])+" vs "+std::to_string(expected[i]));
         require(*std::min_element(image.rgb.begin(),image.rgb.end())<0&&*std::max_element(image.rgb.begin(),image.rgb.end())>1,"EXR float range clipped");
         Rgba8 thumb;std::string from;require(thumbnail(path,5,thumb,from,error)&&thumb.width==5&&thumb.height==3,error);
+        const auto variant=dir/"independent.exr.spkvariant";
+        spk::Json recipe=spk::Json::object();recipe.set("version",spk::Json(1.0));recipe.set("kind",spk::Json(std::string("spektralab-variant")));recipe.set("source",spk::Json(path_utf8(std::filesystem::absolute(path))));
+        const auto text=recipe.dump();require(write_file_atomic(variant,std::vector<uint8_t>(text.begin(),text.end()),true,error),error);
+        FloatImage variant_image;Probe variant_probe;
+        require(decode_linear_prophoto(variant,{},variant_image,variant_probe,error),error);
+        FloatImage original_image;Probe original_probe;require(decode_linear_prophoto(path,{},original_image,original_probe,error),error);
+        require(variant_image.rgb==original_image.rgb,"variant decoder changed original samples");
+        require(thumbnail(variant,5,thumb,from,error)&&thumb.width==5&&thumb.height==3,"variant thumbnail did not resolve source");
+        recipe.set("source",spk::Json(path_utf8(std::filesystem::absolute(variant))));
+        const auto cycle=recipe.dump();require(write_file_atomic(variant,std::vector<uint8_t>(cycle.begin(),cycle.end()),true,error),error);
+        require(!probe_file(variant,variant_probe,error),"recursive variant recipe was accepted");
         complex_profile();
         std::ofstream bad(dir/"broken.heic",std::ios::binary);bad<<"bad";bad.close();
         require(!decode_linear_prophoto(dir/"broken.heic",{},image,probe,error),"bad HEIC accepted");

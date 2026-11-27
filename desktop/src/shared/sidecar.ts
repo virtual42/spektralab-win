@@ -1,3 +1,5 @@
+import { readCapture,type CaptureGrade } from './photoGrade';
+import { radialProfile, type RadialLensProfile } from './lensProfiles';
 // sidecar.ts — a frame's edits, in the macOS `Sidecar` JSON shape
 // (`Model/Sidecar.swift`, schemaVersion 3).
 //
@@ -19,6 +21,10 @@ export interface DecodeSettings {
   temperature: number;
   tint: number;
   lensCorrection: boolean;
+  capture?:CaptureGrade;
+  lensProfile?:RadialLensProfile;
+  lensStrength?:number;
+  lensHideEdges?:boolean;
 }
 export const DECODE_DEFAULT: DecodeSettings = {
   whiteBalance: 'As Shot',
@@ -81,6 +87,7 @@ export function decodeSidecar(raw: unknown): Sidecar {
   let geometry = GEOMETRY_DEFAULT;
   if (o.geometry) geometry = decodeGeometry(o.geometry);
   else if (o.crop) geometry = decodeGeometry({ crop: o.crop });
+  if(o.printCrop)geometry={...geometry,printCrop:decodeGeometry(o.printCrop,1)};
   return {
     schemaVersion: 3,
     decoder: typeof o.decoder === 'string' ? o.decoder : 'coreimage',
@@ -89,6 +96,10 @@ export function decodeSidecar(raw: unknown): Sidecar {
       temperature: typeof d.temperature === 'number' ? d.temperature : DECODE_DEFAULT.temperature,
       tint: typeof d.tint === 'number' ? d.tint : DECODE_DEFAULT.tint,
       lensCorrection: d.lensCorrection === true,
+      ...(d.capture?{capture:readCapture(d.capture)}:{}),
+      ...(d.lensProfile!=null?{lensProfile:radialProfile(d.lensProfile)}:{}),
+      ...(d.lensStrength!==undefined?{lensStrength:typeof d.lensStrength==='number'&&Number.isFinite(d.lensStrength)?Math.max(0,Math.min(2,d.lensStrength)):1}:{}),
+      ...(d.lensHideEdges!==undefined?{lensHideEdges:d.lensHideEdges!==false}:{}),
     },
     params: o.params ? decodeFilmParams(o.params) : FILM_PARAMS_DEFAULT,
     adjustments: o.adjustments ? decodeAdjustments(o.adjustments) : ADJUSTMENTS_DEFAULT,
@@ -109,7 +120,7 @@ export function decodeSidecar(raw: unknown): Sidecar {
 
 /** Carry newer parameter keys without putting them on the engine wire.
  * Current modeled values always win, including false, null and whole arrays.
- * This is deliberately limited to params: optional geometry/state keys have
+ * Only params and adjustments: optional geometry/state keys have
  * explicit deletion semantics below and must not be revived from raw. */
 function preserveUnknownParams(raw: unknown, current: unknown): unknown {
   if (!current || typeof current !== 'object' || Array.isArray(current)) return current;
@@ -125,9 +136,10 @@ export function encodeSidecar(s: Sidecar): Record<string, unknown> {
   out.schemaVersion = 3;
   out.decoder = s.decoder;
   out.decode = s.decode;
-  out.params = preserveUnknownParams(s.raw.params, s.params);
-  out.adjustments = s.adjustments;
-  out.geometry = encodeGeometry(s.geometry);
+  out.params = preserveUnknownParams(s.raw.params, { ...s.params, manualPrintStock: s.params.manualPrintStock });
+  out.adjustments = preserveUnknownParams(s.raw.adjustments, s.adjustments);
+  out.geometry = encodeGeometry({ ...s.geometry, printCrop: undefined });
+  if(s.geometry.printCrop)out.printCrop=encodeGeometry(s.geometry.printCrop);else delete out.printCrop;
   if (s.noFilm) out.noFilm = true;
   else delete out.noFilm;
   if (s.heldCrop) out.heldCrop = encodeGeometry(s.heldCrop);

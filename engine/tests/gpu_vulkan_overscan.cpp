@@ -11,7 +11,7 @@
 #include <vector>
 namespace {
 void check(bool ok,const std::string& error){if(!ok)throw std::runtime_error(error);}
-using P=std::array<float,261>;
+using P=std::array<float,313>;
 std::vector<float> run(spk::gpu::Gpu* gpu,const char* kernel,const std::vector<float>& in,const std::vector<float>& p,
                        std::vector<float> initial,uint32_t count){
     std::string e;initial.insert(initial.end(),51,-12345.f);

@@ -11,19 +11,16 @@ import { openDialog, openExport, openFilesDialog, restartHost, revealSettings } 
 import {
   setAdjustments,
   makePair,
-  openFolder,
   copySettings,
   currentFitZoom,
   pasteSettings,
   redo,
   removeSelectedFrames,
   resetAdjustments,
-  resetCrop,
   resetParams,
   selectAllFrames,
   selectRelative,
   sessionStore,
-  setGeometry,
   setPages,
   setTool,
   syncSettings,
@@ -34,7 +31,6 @@ import {
   zoomToFit,
 } from '../state/session';
 import { forgetRecentFolders, settingsStore } from '../state/settings';
-import { turned } from '@shared/geometry';
 import { platform } from '../platform';
 
 /** The Ctrl chords the menu owns; keys.ts leaves them to the menu in Tauri. */
@@ -55,8 +51,6 @@ export const MENU_CHORDS = new Set([
   'ctrl+shift+f',
   'ctrl+shift+b',
   'ctrl+alt+r',
-  'ctrl+alt+[',
-  'ctrl+alt+]',
   'ctrl+,',
   'ctrl+q',
   'f11',
@@ -88,6 +82,9 @@ const item = (text: string, action: () => void, accelerator?: string) => track(p
 const sep = () => track(PredefinedMenuItem.new({ item: 'Separator' }));
 const submenu = (text: string, items: readonly Handle[]) => track(Submenu.new({ text, items: [...items] }));
 
+import { recentLabel, type RecentItem } from '../state/recent';
+import { openRecent } from './actions';
+
 interface Installed {
   menu: Menu;
   /** Every handle of the bar other than the folder entries. */
@@ -96,7 +93,7 @@ interface Installed {
   recent: Submenu;
   /** The folder entries now in `recent`, newest first, and their paths. */
   folders: MenuItem[];
-  shown: readonly string[];
+  shown: readonly RecentItem[];
 }
 let installed: Installed | null = null;
 
@@ -110,15 +107,11 @@ const enqueue = (job: () => Promise<void>): Promise<void> => {
   return queue;
 };
 
-const folderEntry = (dir: string) =>
-  // "&" marks a mnemonic in a native menu; a path keeps its own.
-  plainItem(dir.replace(/&/g, '&&'), () => void openFolder(dir, { prompt: true }));
-
-const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((p, i) => p === b[i]);
+const folderEntry = (entry: RecentItem) => plainItem(recentLabel(entry, true).replace(/&/g, '&&'), () => void openRecent(entry));
 
 /** File › Open Recent: the folders opened most recently, newest first. */
 const recentSubmenu = async (): Promise<Pick<Installed, 'recent' | 'folders' | 'shown'>> => {
-  const shown = settingsStore.getState().recentFolders;
+  const shown = settingsStore.getState().recentItems;
   const folders = await Promise.all(shown.map(folderEntry));
   const tail = [await sep(), await item(tz('Clear Menu', '清除列表'), forgetRecentFolders)];
   const recent = await submenu(tz('Open Recent', '最近打开'), [...folders, ...tail]);
@@ -132,8 +125,8 @@ const recentSubmenu = async (): Promise<Pick<Installed, 'recent' | 'folders' | '
 async function applyRecent(): Promise<void> {
   const cur = installed;
   if (!cur) return;
-  const shown = settingsStore.getState().recentFolders;
-  if (sameList(shown, cur.shown)) return;
+  const shown = settingsStore.getState().recentItems;
+  if (shown === cur.shown) return;
   for (const entry of cur.folders) await cur.recent.remove(entry);
   await release(cur.folders);
   cur.folders = [];
@@ -210,14 +203,6 @@ async function rebuild(): Promise<void> {
     await item(tz('Reset Adjustments', '重置调整'), resetAdjustments),
     await item(tz('Reveal Settings in File Manager', '在文件管理器中显示设置'), () => void revealSettings()),
   ]);
-  const crop = await submenu(tz('&Crop', '裁剪(&C)'), [
-    await item(tz('Rotate Left', '向左旋转'), () => setGeometry((g) => turned(g, -1)), 'CmdOrCtrl+Alt+['),
-    await item(tz('Rotate Right', '向右旋转'), () => setGeometry((g) => turned(g, 1)), 'CmdOrCtrl+Alt+]'),
-    await item(tz('Flip Horizontally', '水平翻转'), () => setGeometry((g) => ({ ...g, flipH: !g.flipH }))),
-    await item(tz('Flip Vertically', '垂直翻转'), () => setGeometry((g) => ({ ...g, flipV: !g.flipV }))),
-    await sep(),
-    await item(tz('Reset Crop', '重置裁剪'), resetCrop),
-  ]);
   const tool = await submenu(tz('&Tool', '工具(&T)'), [
     await item(tz('Select  (V)', '选择  (V)'), () => setTool('select')),
     await item(tz('Hand  (H)', '抓手  (H)'), () => setTool('hand')),
@@ -227,7 +212,7 @@ async function rebuild(): Promise<void> {
     await item(tz('About SpektraLab', '关于 SpektraLab'), () => setPages({ aboutOpen: true })),
     await item(tz('Show Logs', '显示日志'), () => void platform().appPaths().then((p) => platform().reveal(p.logs))),
   ]);
-  const menu = await Menu.new({ items: [file, edit, view, frame, crop, tool, help] });
+  const menu = await Menu.new({ items: [file, edit, view, frame, tool, help] });
   // The previous app menu comes back as one more handle; it goes with the rest.
   const previous = await menu.setAsAppMenu();
   const old = installed;

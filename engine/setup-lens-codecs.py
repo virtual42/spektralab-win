@@ -89,6 +89,9 @@ def main():
         '-Dnls=disabled','-Dintrospection=disabled','-Dman-pages=disabled','-Ddocumentation=false',
         '-Dsysprof=disabled','-Dlibelf=disabled','-Dlibmount=disabled','-Dselinux=disabled']
     if (gb/'meson-private/coredata.dat').exists():configure.append('--reconfigure')
+    if sys.platform == 'win32' or a.meson_cross_file and 'windows' in a.meson_cross_file.read_text().lower():
+        # GLib's Windows relocation code only uses the last two components.
+        configure.append('--localedir=/share/locale')
     if a.meson_cross_file:configure+=['--cross-file',str(a.meson_cross_file.resolve())]
     run(configure,env=env)
     run(meson+['compile','-C',str(gb),'-j',str(max(1,a.jobs))],env=env)
@@ -98,7 +101,9 @@ def main():
         '-DCMAKE_INSTALL_PREFIX='+prefix.as_posix(),'-DCMAKE_INSTALL_LIBDIR=lib','-DCMAKE_INSTALL_DATAROOTDIR=share',
         '-DGLIB2_BASE_DIR='+prefix.as_posix(),'-DBUILD_STATIC=ON','-DBUILD_TESTS=OFF','-DBUILD_LENSTOOL=OFF',
         '-DBUILD_DOC=OFF','-DINSTALL_PYTHON_MODULE=OFF','-DINSTALL_HELPER_SCRIPTS=OFF',
-        '-DCMAKE_CXX_FLAGS=-DGLIB_STATIC_COMPILATION']
+        '-DCMAKE_CXX_FLAGS=-DGLIB_STATIC_COMPILATION',
+        '-DCMAKE_PROJECT_INCLUDE='+(here/'cmake/input-dependencies/source-prefix.cmake').as_posix(),
+        '-DSPEKTRALAB_PREFIX_MAP_DIR='+lens.as_posix(), '-DSPEKTRALAB_PREFIX_MAP_DEST=/src/lensfun']
     if a.generator:configure+=['-G',a.generator]
     if a.toolchain:
         configure+=['-DCMAKE_TOOLCHAIN_FILE='+a.toolchain.resolve().as_posix(),

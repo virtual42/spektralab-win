@@ -39,7 +39,7 @@ These are diagnostic options, not required for normal user startup. Deploy
 the new spk_split_probe.spv together with the host and all compiled shaders.
 Do not mix the new host with an older shader folder.
 
-Validation on NVIDIA RTX 5070 Ti and AMD Radeon integrated graphics: 22/22
+Validation on NVIDIA GPU and AMD Radeon integrated graphics: 22/22
 CTest cases per device in default mode, 8/8 Vulkan/C-ABI cases per device in
 forced split mode. Six injected gate cases all failed against the old gate
 and pass after the fix (unfused/mixed residuals, broken/missing split probe,

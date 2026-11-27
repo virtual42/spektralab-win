@@ -1,5 +1,10 @@
 # ARCHITECTURE.md
 
+Windows implementation (Tauri/React + Rust + Vulkan): see the current
+[alignment map](architecture/windows-final-alignment.md) and
+[library/storage design](architecture/windows-library.md). The numbered
+sections below retain their macOS scope and citation anchors.
+
 How SpektraLab is put together: a SwiftUI app with a C++ Metal render engine
 compiled into it. Written for someone about to change the pipeline, the app or
 the release. Current as of **1.3.0, 2026-10-04**.

@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x=256) in;
+layout(binding=0,std430) buffer Pixels { float v[]; } rgb;
+layout(binding=1,std430) readonly buffer Mask { float v[]; } mask;
+layout(binding=2,std430) readonly buffer Meta { uint v[]; } meta;
+uint index1D(){return gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;}
+void main(){uint i=index1D();if(i>=meta.v[0]||mask.v[i]<.5)return;
+ if(((i%meta.v[1])/6+(i/meta.v[1])/6)%2==0){rgb.v[i*3]=1.;rgb.v[i*3+1]=0.;rgb.v[i*3+2]=1.;}
+}

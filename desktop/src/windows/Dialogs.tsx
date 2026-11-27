@@ -5,11 +5,11 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useState } from 'react';
 import { PillMenu, ToggleRow } from '../controls/controls';
-import { t, tz } from '../i18n';
+import { t, tl, tz } from '../i18n';
 import { hostMessage } from '../host/messages';
 import { host } from '../host/client';
 import { platform, type AppPaths } from '../platform';
-import { recomputeFilmFormat, requestPrint, setPages, useSession, sessionStore } from '../state/session';
+import { recomputeFilmFormat, requestPrint, setPages, setTool, useSession, sessionStore } from '../state/session';
 import { INTERFACE_SCALES, PREVIEW_EDGES, settingsStore, useSettings, SETTINGS_DEFAULT } from '../state/settings';
 import { featureGate } from '@shared/params';
 import { AgentsSettings, MemorySettings, UpdateSettings } from './SettingsPages';
@@ -65,7 +65,7 @@ export function SettingsDialog() {
       <div className="tabs">
         {(['general', 'rendering', 'memory', 'diagnostics', 'agents'] as const).map((p) => (
           <button key={p} className={page === p ? 'on' : ''} onClick={() => set('settingsPage', p)}>
-            {p === 'general' ? t('setTabGeneral') : p === 'rendering' ? t('setTabRendering') : p === 'memory' ? tz('Memory', '内存') : p === 'agents' ? tz('Agents', '智能体') : t('setTabDiagnostics')}
+            {p === 'general' ? t('setTabGeneral') : p === 'rendering' ? t('setTabRendering') : p === 'memory' ? tz('Performance', '性能') : p === 'agents' ? tz('Agents', '智能体') : t('setTabDiagnostics')}
           </button>
         ))}
       </div>
@@ -81,6 +81,8 @@ export function SettingsDialog() {
                   { value: 'system', label: t('languageFollowSystem') },
                   { value: 'english', label: 'English' },
                   { value: 'simplifiedChinese', label: '简体中文 (zh-Hans)' },
+                  { value: 'traditionalChinese', label: '繁體中文 (zh-Hant)' },
+                  { value: 'japanese', label: '日本語 (ja)' },
                 ]}
                 onChange={(v) => set('language', v)}
                 testId="language"
@@ -89,12 +91,16 @@ export function SettingsDialog() {
             </div>
             <div className="settings-group">
               <h3>{t('setInterface')}</h3>
+              <PillMenu label={tz('Theme','界面主题')} value={st.theme} options={[{value:'dark',label:tz('Dark','深色')},{value:'light',label:tz('Light','浅色')},{value:'system',label:tz('System','跟随系统')}]} onChange={v=>set('theme',v)}/>
+              <PillMenu label={tz('Canvas','画布背景')} value={st.canvasBackground} options={[{value:0,label:tz('Black','黑色')},{value:0x5f/255,label:tz('Gray','灰色')},{value:.75,label:tz('Light gray','浅灰色')},{value:1,label:tz('White','白色')}]} onChange={v=>set('canvasBackground',v)}/>
+              <PillMenu label={tz('Space to compare','空格查看原图')} value={st.spaceCompare} options={[{value:'hold',label:tz('Hold','按住')},{value:'toggle',label:tz('Toggle','切换')}]} onChange={v=>set('spaceCompare',v)}/>
               <PillMenu label={t('setScale')} value={st.interfaceScale} options={INTERFACE_SCALES.map((s) => ({ value: s, label: `${s} %` }))} onChange={(v) => set('interfaceScale', v)} />
               <div className="row">
                 <button
                   className="btn"
                   onClick={() => {
-                    for (const k of ['interfaceScale', 'parametersTab', 'leftCollapsed', 'rightCollapsed', 'filmstripCollapsed', 'leftWidth', 'rightWidth', 'collapsedSections'] as const) set(k, SETTINGS_DEFAULT[k] as never);
+                    if (sessionStore.getState().tool !== 'select' || sessionStore.getState().pairPlacing) setTool('select');
+                    for (const k of ['interfaceScale', 'parametersTab', 'leftModule', 'rightModule', 'cropStage', 'maskTab', 'leftCollapsed', 'rightCollapsed', 'filmstripCollapsed', 'leftWidth', 'rightWidth', 'collapsedSections','panelOrder'] as const) set(k, SETTINGS_DEFAULT[k] as never);
                   }}
                 >
                   {t('setResetLayout')}
@@ -221,7 +227,22 @@ export function SettingsDialog() {
             </div>
           </>
         )}
-        {open && page === 'memory' && <MemorySettings />}
+        {open && page === 'memory' && <>
+          <div className="settings-group" data-testid="batch-loading">
+            <h3>{tz('Batch loading', '批量加载')}</h3>
+            <PillMenu label={tz('Resource usage', '资源占用')} value={st.batchLoading} options={[
+              {value:'low', label:tz('Low usage','低占用')},
+              {value:'balanced', label:tz('Balanced','均衡')},
+              {value:'full', label:tz('Full speed','全速')},
+            ]} onChange={v=>set('batchLoading',v)}/>
+            <p className="settings-note">{st.batchLoading==='low'
+              ? tz('Prepare the current photo and nearby thumbnails. Pause background previews and refinement when you switch apps.', '优先准备当前照片和可见区域的预览。切到其他软件时暂停后台预览和自动细化。')
+              : st.batchLoading==='balanced'
+                ? tz('Prepare previews in stages, more slowly while you use another app.', '分批准备预览，切到其他软件时放慢速度。')
+                : tz('Prepare the entire batch continuously, including while you use another app.', '连续准备整批预览，切到其他软件时继续全速处理。')}</p>
+          </div>
+          <MemorySettings />
+        </>}
         {open && page === 'agents' && <AgentsSettings />}
       </div>
     </Frame>
@@ -240,7 +261,7 @@ export function AboutDialog() {
     if (!open) return;
     void platform().appPaths().then(setPaths);
     void Promise.all(
-      ['SpektraLab-GPL-3.0.txt', 'Profiles-and-LUTs-CC-BY-SA-4.0.txt', 'README.txt'].map(async (name) => {
+      ['SpektraLab-GPL-3.0.txt', 'Profiles-and-LUTs-CC-BY-SA-4.0.txt', 'Profiles-and-LUTs-CHANGELOG.txt', 'SpektraLab_library-MIT.txt', 'ONNX-Runtime-MIT.txt', 'ONNX-models-Apache-2.0.txt', 'Mask-RCNN-MIT.txt', 'ONNX-Runtime-ThirdPartyNotices.txt', 'libultrahdr-MIT-Apache-2.0.txt', 'libheif-LGPL.txt', 'Kvazaar-BSD-3.txt', 'Kvazaar-threadwrapper-ISC.txt', 'Adobe-gain-map-NOTICE.txt', 'UHDR-image-io-Apache-2.0.txt', 'UHDR-base64-BSD.txt', 'Windows-alignment-NOTICE.txt', 'README.txt'].map(async (name) => {
         try {
           const r = await fetch('assets/licenses/' + name);
           return { name, body: r.ok ? await r.text() : '' };
@@ -254,13 +275,13 @@ export function AboutDialog() {
     <Frame open={open} onClose={() => setPages({ aboutOpen: false })} title="SpektraLab" testId="about">
       <div className="dialog-body">
         <p>
-          {tz('Version', '版本')} {paths?.version ?? '1.3.4'} — {tz('film and print emulation built on the spektrafilm engine.', '基于 spektrafilm 引擎的胶片与相纸模拟。')}
+          {tz('Version', '版本')} {paths?.version ?? '—'}
+        </p>
+        <p>
+          {tl('这款 Vulkan 数字暗房源自 Hanze Qiu 的 SpektraLab。胶片与印相的光谱模型由 Andrea Volpato 在 spektrafilm 中开发。')}
         </p>
         <p className="caption">
-          {tz(
-            'SpektraLab is free software under the GNU GPL, version 3 or later. The film and paper profiles are licensed CC BY-SA 4.0; their attribution follows.',
-            'SpektraLab 是依据 GNU GPL 第 3 版或更新版本发布的自由软件。胶片与相纸的特性数据依据 CC BY-SA 4.0 授权，署名如下。',
-          )}
+          {tl('应用与原生引擎采用 GPL-3.0-or-later。spektrafilm 的材料配置及派生印相 LUT 采用 CC BY-SA 4.0。')}
         </p>
         {texts.map((x) => (
           <details key={x.name}>
@@ -311,8 +332,8 @@ export function HostFailure() {
             {vulkan && (
               <p className="caption">
                 {tz(
-                  'SpektraLab renders on the GPU through Vulkan. Make sure a Vulkan driver is installed for your graphics card (on Linux: mesa-vulkan-drivers or your vendor’s driver; on Windows: the latest driver from your GPU vendor), then restart the engine.',
-                  'SpektraLab 通过 Vulkan 在 GPU 上渲染。请确认已为显卡安装 Vulkan 驱动（Linux：mesa-vulkan-drivers 或厂商驱动；Windows：显卡厂商的最新驱动），然后重启引擎。',
+                  'Preview and export require a Vulkan-capable integrated or discrete GPU. Install the Intel, AMD or NVIDIA driver on Windows (Mesa or the vendor driver on Linux), then restart the engine. Mask models use the CPU.',
+                  '预览和导出需要支持 Vulkan 的集成显卡或独立显卡。Windows 请安装 Intel、AMD 或 NVIDIA 对应的驱动，Linux 请安装 Mesa 或厂商驱动，再重启引擎。蒙版模型使用 CPU 推理。',
                 )}
               </p>
             )}

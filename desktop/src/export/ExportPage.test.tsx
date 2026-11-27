@@ -1,3 +1,5 @@
+import type * as ControlsModule from '../controls/controls';
+import type * as I18nModule from '../i18n';
 // @vitest-environment jsdom
 import React, { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -19,7 +21,7 @@ vi.mock('../state/session', async () => {
   const { createStore } = await import('zustand/vanilla');
   const { useStore } = await import('zustand');
   const sessionStore = createStore<SessionState>(() => ({} as SessionState));
-  return { sessionStore, select: fake.select, setPages: vi.fn(),
+  return { sessionStore, select: fake.select, setPages: vi.fn(), nextPhotoStocks: () => ({newPhotoFilmStock:'kodak_gold_200', newPhotoPrintStock:'kodak_2383'}),
     useSession: <T,>(selector: (s: SessionState) => T) => useStore(sessionStore, selector) };
 });
 vi.mock('../state/settings', () => ({ settingsStore: { getState: () => ({ recalculateEffectsAfterCrop: false }) } }));
@@ -28,11 +30,13 @@ vi.mock('../platform', async (original) => ({ ...await original<typeof PlatformM
 vi.mock('../canvas/output', () => ({ useOutput: () => fake.output }));
 vi.mock('../canvas/colorSpace', () => ({ paintOutput: fake.paint }));
 vi.mock('../windows/Filmstrip', () => ({ Thumb: () => null }));
-vi.mock('../controls/controls', () => ({
-  Section: ({ children }: { children: ReactNode }) => <section>{children}</section>,
+vi.mock('../controls/controls', async original => ({
+  ...await original<typeof ControlsModule>(),
+  SectionList: ({children}: {children: ReactNode}) => <>{children}</>,
+  Section: ({ children, trailing }: { children: ReactNode; trailing?:ReactNode }) => <section>{trailing}{children}</section>,
   Checkbox: () => null, NumberField: () => null, PillMenu: () => null, ScrubSlider: () => null,
 }));
-vi.mock('../i18n', () => ({ t: (key: string) => key, tz: (english: string) => english, isChinese: () => false }));
+vi.mock('../i18n', async (original) => ({ ...await original<typeof I18nModule>(), default: {language:'en'}, t: (key: string) => key, tz: (english: string) => english, tl: (text: string) => text, isChinese: () => false }));
 import { ExportPage } from './ExportPage';
 import { sessionStore } from '../state/session';
 
@@ -97,6 +101,103 @@ afterEach(async () => {
 });
 
 describe('export page batch integration', () => {
+  it('serializes recipe writes and restores the last successful revision when a later edit fails', async () => {
+    const first = deferred<void>();
+    fake.storeWrite.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('second write failed'));
+    await mount();
+    const add = div.querySelector<HTMLButtonElement>('button[title="Add a recipe"]')!;
+    const count = () => div.querySelectorAll('.recipe-list .name').length;
+    const old = count();
+    await click(add); await click(add);
+    expect(fake.storeWrite).toHaveBeenCalledOnce();
+    expect(div.querySelector<HTMLButtonElement>('[data-testid=export-run]')!.disabled).toBe(true);
+    await act(async () => { first.resolve(); });
+    await settle();
+    expect(count()).toBe(old + 1);
+    expect(div.querySelector('[role=alert]')?.textContent).toContain('second write failed');
+  });
+  it('preserves an unreadable recipe store until it can be loaded', async () => {
+    fake.storeRead.mockRejectedValueOnce(new Error('damaged recipe file'));
+    await mount();
+    expect(div.querySelector('[role=alert]')?.textContent).toContain('damaged recipe file');
+    await click(div.querySelector('button[title="Add a recipe"]')!);
+    expect(fake.storeWrite).not.toHaveBeenCalled();
+  });
+  it('shows a recipe write error and restores the durable list after a rejected save', async () => {
+    fake.storeWrite.mockRejectedValueOnce(new Error('read-only recipe file'));
+    await mount();
+    const names = () => Array.from(div.querySelectorAll('.recipe-list .name'), n => n.textContent);
+    const before = names();
+    await click(div.querySelector('button[title="Add a recipe"]')!);
+    await settle();
+    expect(div.querySelector('[role=alert]')?.textContent).toContain('read-only recipe file');
+    expect(names()).toEqual(before);
+    await click(div.querySelector('button[title="Add a recipe"]')!);
+    await settle();
+    expect(names()).toHaveLength(before.length + 1);
+  });
+  async function sameDayBatch() {
+    const { DEFAULT_RECIPES } = await import('./recipes');
+    const picked = Array.from({ length: 12 }, (_, i) => `D:/photos/p${i}.png`);
+    const metadata = { datetime_original: '2019-05-06T12:34:56' };
+    fake.storeRead.mockResolvedValue([{ ...DEFAULT_RECIPES[2], id: 'date-only',
+      naming: { order: ['date'], tokens: ['date'], separator: '_' } }]);
+    fake.probe.mockResolvedValue({ width: 64, height: 32, metadata });
+    sessionStore.setState({ selection: picked[0]!, picked, metadata });
+    await mount();
+  }
+  it('shows the same capture date as the export and updates the sample when the selection changes', async () => {
+    await sameDayBatch();
+    const sample = () => div.querySelector('[data-testid=export-sample]')?.textContent;
+    expect(sample()).toBe('2019-05-06.png');
+    await act(async () => sessionStore.setState({ selection: 'D:/photos/other.png',
+      metadata: { datetime_original: '2020:02:29 12:00:00' } }));
+    expect(sample()).toBe('2020-02-29.png');
+  });
+  it('assigns 12 same-day names in one pass and leaves existing suffixes intact', async () => {
+    const occupied = new Set(['D:/photos/SpektraLab/2019-05-06-3.png']);
+    fake.pathExists.mockImplementation(async (path: string) => occupied.has(path));
+    fake.request.mockImplementation(async (_method, args) => {
+      expect(occupied.has(args.path)).toBe(false);
+      occupied.add(args.path);
+      return { ...reply(), result: { path: args.path, width: 64, height: 32 } };
+    });
+    await sameDayBatch();
+    await click(div.querySelector<HTMLButtonElement>('[data-testid=export-run]')!);
+    await settle();
+    expect(occupied.size).toBe(13);
+    expect(occupied.has('D:/photos/SpektraLab/2019-05-06-13.png')).toBe(true);
+    expect(fake.pathExists.mock.calls.length).toBe(13);
+  });
+  it('protects every selected original when an overwrite recipe resolves an existing filename', async () => {
+    const { DEFAULT_RECIPES } = await import('./recipes');
+    const picked = ['D:/photos/twin.png', 'D:/photos/twin.tif'];
+    fake.storeRead.mockResolvedValue([{ ...DEFAULT_RECIPES[1], id: 'collision', name: 'TIFF', subfolder: '',
+      existing: 'overwrite', naming: { order: ['originalName'], tokens: ['originalName'], separator: '_' } }]);
+    sessionStore.setState({ picked, selection: picked[0]!, hello: { methods: ['export_frame'],
+      frame_options: ['protected-sources'] } as SessionState['hello'] });
+    fake.pathExists.mockResolvedValue(true);
+    await mount(); await click(div.querySelector('[data-testid=export-run]')!);
+    expect(fake.request.mock.calls[0]?.[1]).toMatchObject({ path: picked[1], protected_sources: picked });
+  });
+  it.each(['jpeg', 'heif'] as const)('refuses saved %s HDR on a bypassed target and preflights the whole batch', async (format) => {
+    const { DEFAULT_RECIPES } = await import('./recipes');
+    const recipe = { ...DEFAULT_RECIPES[0]!, id: 'saved-hdr', name: 'Saved HDR', format, hdr: true };
+    fake.storeRead.mockResolvedValue([recipe]);
+    const background = structuredClone(newSidecar());
+    background.noFilm = true;
+    fake.sidecarLoad.mockResolvedValue(encodeSidecar(background));
+    sessionStore.setState({ hello: { methods: ['export_frame'], hdr_formats: ['jpeg', 'heif'] } as SessionState['hello'] });
+    await mount();
+    const run = div.querySelector<HTMLButtonElement>('[data-testid=export-run]')!;
+    expect(run.disabled).toBe(false);
+    await click(run); await settle();
+    expect(fake.request).not.toHaveBeenCalled();
+    expect(div.textContent).toContain('1 not started');
+    expect(div.textContent).toContain('Turn off the HDR gain map');
+    await act(async () => sessionStore.setState({ sidecar: background }));
+    expect(div.querySelector<HTMLButtonElement>('[data-testid=export-run]')!.disabled).toBe(true);
+  });
   it('freezes bypass for selected unsaved and background photos throughout a batch', async () => {
     const selected = structuredClone(newSidecar()), background = structuredClone(newSidecar());
     selected.noFilm = true; background.noFilm = true;
@@ -144,7 +245,7 @@ describe('export page batch integration', () => {
     expect(sessionStore.getState().engineSession).toBe('editor');
     expect(sessionStore.getState().batchExporting).toBe(false);
     expect(fake.workspaceEnd).toHaveBeenCalledExactlyOnceWith(71);
-    expect(div.textContent).toContain('2 of 2 processed');
+    expect(div.textContent).toContain('2 written, 0 skipped, 0 failed');
   });
   it('cancels a private job by progress id, skips later frames and keeps truthful progress', async () => {
     const pending = deferred<ReturnType<typeof reply>>();
@@ -160,7 +261,7 @@ describe('export page batch integration', () => {
     expect(fake.select).not.toHaveBeenCalled();
     expect(sessionStore.getState().selection).toBe('D:/photos/a.NEF');
     expect(sessionStore.getState().batchExporting).toBe(false);
-    expect(div.textContent).toContain('0 of 2 processed');
+    expect(div.textContent).toContain('0 written, 0 skipped, 0 failed, 2 cancelled');
     expect(div.textContent).toContain('cancelled');
     expect(fake.workspaceEnd).toHaveBeenCalledExactlyOnceWith(71);
     await settle();
@@ -215,8 +316,8 @@ describe('export progress and completion', () => {
     expect(unsubscribe).not.toHaveBeenCalled();
     await act(async () => { pending.resolve(reply()); });
     await settle();
-    expect(bar().getAttribute('aria-valuenow')).toBe('100');
-    expect(div.textContent).toContain('2 of 2 processed');
+    expect(bar()).toBeNull();
+    expect(div.textContent).toContain('2 written, 0 skipped, 0 failed');
     expect(div.textContent).not.toContain('%');
     expect(fake.onEvent).toHaveBeenCalledOnce();
     expect(unsubscribe).toHaveBeenCalledOnce();
@@ -230,11 +331,11 @@ describe('export progress and completion', () => {
     expect(div.textContent).toContain('rendering 40%');
     await act(async () => { pending.reject(new Error('disk full')); });
     await settle();
-    expect(div.querySelector('[data-testid=export-status]')!.textContent).toBe('2 of 2 processed');
+    expect(div.querySelector('[data-testid=export-result]')!.textContent).toContain('1 written, 0 skipped, 1 failed');
     expect(div.textContent).not.toContain('%');
     expect(div.textContent).toContain('disk full');
   });
-  it('a stop during encoding leaves no stage behind, and a page opened anew starts clean', async () => {
+  it('a stop during encoding leaves no stage behind, and the summary survives reopening', async () => {
     const pending = deferred<ReturnType<typeof reply>>();
     fake.request.mockReturnValueOnce(pending.promise);
     fake.cancel.mockImplementation(async () => { pending.reject(Object.assign(new Error('cancelled'), { code: 'cancelled' })); return true; });
@@ -244,48 +345,35 @@ describe('export progress and completion', () => {
     expect(div.textContent).toContain('0 of 2 processed · encoding 60%');
     await click([...div.querySelectorAll('button')].find((b) => b.textContent === 'Stop')!);
     await settle();
-    expect(div.querySelector('[data-testid=export-status]')!.textContent).toBe('0 of 2 processed · stopped');
-    expect(bar().getAttribute('aria-valuenow')).toBe('0');
+    expect(div.querySelector('[data-testid=export-result]')!.textContent).toContain('2 cancelled');
+    expect(bar()).toBeNull();
     expect(div.textContent).toContain('cancelled');
-    // Closed and opened again: nothing of the stopped batch remains.
+    // Reopening clears transient progress and keeps the previous result.
     await act(async () => { sessionStore.setState({ exportOpen: false }); });
     await act(async () => { sessionStore.setState({ exportOpen: true }); });
     expect(div.querySelector('[data-testid=export-status]')!.textContent).toBe('');
-    expect(div.textContent).not.toContain('cancelled');
+    expect(div.querySelector('[data-testid=export-result]')!.textContent).toContain('2 cancelled');
     expect(div.textContent).not.toContain('stopped');
     expect(run()).toBeTruthy();
   });
-  it('announces the finished batch after the page is free again, and shows the folder on request', async () => {
-    fake.confirm.mockImplementation(async () => {
-      expect(sessionStore.getState().batchExporting).toBe(false);
-      return true;
-    });
+  it('reports success in the left summary and reveals the file only on request', async () => {
     await mount(); await click(run()); await settle();
-    expect(fake.confirm).toHaveBeenCalledOnce();
-    const [title, text, kind] = fake.confirm.mock.calls[0]! as [string, string, string];
-    expect(title).toBe('Export finished');
-    expect(kind).toBe('info');
-    expect(text).toContain('2 written, 0 skipped, 0 failed.');
-    expect(text).toContain('Folder: D:/out');
+    expect(div.querySelector('[data-testid="export-result"]')?.textContent).toContain('2 written, 0 skipped, 0 failed');
+    expect(fake.confirm).not.toHaveBeenCalled(); expect(fake.message).not.toHaveBeenCalled();
+    expect(fake.reveal).not.toHaveBeenCalled();
+    await click(Array.from(div.querySelectorAll('button')).find(b=>b.textContent==='Show in folder')!);
     expect(fake.reveal).toHaveBeenCalledExactlyOnceWith('D:/out/image.jpg');
-    expect(fake.message).not.toHaveBeenCalled();
   });
-  it('warns about a failed frame, and only informs when nothing was written', async () => {
+  it('shows partial and total failure in the summary', async () => {
     fake.request.mockRejectedValueOnce(new Error('disk full')).mockResolvedValueOnce(reply());
     await mount(); await click(run()); await settle();
-    expect(fake.confirm).toHaveBeenCalledOnce();
-    expect(fake.confirm.mock.calls[0]![2]).toBe('warning');
-    expect(fake.confirm.mock.calls[0]![1]).toContain('1 written, 0 skipped, 1 failed.');
-    expect(fake.confirm.mock.calls[0]![1]).toContain('disk full');
-    expect(fake.reveal).not.toHaveBeenCalled();
-    fake.confirm.mockClear();
+    const result=()=>div.querySelector('[data-testid="export-result"]')?.textContent;
+    expect(result()).toContain('1 written, 0 skipped, 1 failed');
+    expect(div.textContent).toContain('disk full');
     fake.request.mockRejectedValue(new Error('disk full'));
     await click(run()); await settle();
-    expect(fake.confirm).not.toHaveBeenCalled();
-    expect(fake.message).toHaveBeenCalledOnce();
-    expect(fake.message.mock.calls[0]![0]).toBe('Export finished');
-    expect(fake.message.mock.calls[0]![1]).toContain('0 written, 0 skipped, 2 failed.');
-    expect(fake.message.mock.calls[0]![2]).toBe('warning');
+    expect(result()).toContain('0 written, 0 skipped, 2 failed');
+    expect(fake.confirm).not.toHaveBeenCalled(); expect(fake.message).not.toHaveBeenCalled();
   });
 });
 
@@ -294,6 +382,20 @@ describe('export recipe proof', () => {
     ...fake.output, proof: { generation, file_width: 6000, file_height: 4000, color_space: colorSpace,
       bit_depth: 8 as const, stats: { pixels: 24_000_000, outside_fraction: .02, moved_fraction: .1, clipped_fraction: .003 },
       compression_simulated: false as const, print_cached: true },
+  });
+  it('reuses a finished proof after reopen and defers hidden grid proofing', async () => {
+    vi.useFakeTimers();
+    sessionStore.setState({hello:{methods:['export_frame','render_proof']} as SessionState['hello']});
+    fake.renderProof.mockImplementation(async ({generation}:{generation:number})=>proofReply(generation));
+    const tick=()=>act(async()=>{await vi.advanceTimersByTimeAsync(300);});
+    await mount();await tick();expect(fake.renderProof).toHaveBeenCalledOnce();
+    await act(async()=>sessionStore.setState({exportOpen:false}));await tick();
+    await act(async()=>sessionStore.setState({exportOpen:true}));await tick();
+    expect(fake.renderProof).toHaveBeenCalledOnce();
+    await click([...div.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='Grid')!);
+    await act(async()=>sessionStore.setState({batchExporting:true}));await tick();
+    await act(async()=>sessionStore.setState({batchExporting:false}));await tick();
+    expect(fake.renderProof).toHaveBeenCalledOnce();
   });
   it('refuses ordinary saved bypass on an old host and also refuses DI until film simulation is restored', async () => {
     vi.useFakeTimers();
@@ -316,8 +418,8 @@ describe('export recipe proof', () => {
   it('does not display or accept a proof from the previous film mode while bypass changes', async () => {
     vi.useFakeTimers();
     sessionStore.setState({ hello: { methods: ['export_frame', 'render_proof'] } as SessionState['hello'] });
-    const bypass = deferred<ReturnType<typeof proofReply>>(), film = deferred<ReturnType<typeof proofReply>>();
-    fake.renderProof.mockResolvedValueOnce(proofReply(1)).mockReturnValueOnce(bypass.promise).mockReturnValueOnce(film.promise);
+    const bypass = deferred<ReturnType<typeof proofReply>>();
+    fake.renderProof.mockResolvedValueOnce(proofReply(1)).mockReturnValueOnce(bypass.promise);
     await mount(); await act(async () => { await vi.advanceTimersByTimeAsync(210); });
     const canvas = div.querySelector('[data-testid=export-proof]') as HTMLCanvasElement;
     await act(async () => sessionStore.setState({ sidecar: { ...sessionStore.getState().sidecar, noFilm: true } }));
@@ -326,8 +428,7 @@ describe('export recipe proof', () => {
     expect(fake.renderProof.mock.calls[1]![0].no_film).toBe(true);
     await act(async () => sessionStore.setState({ sidecar: { ...sessionStore.getState().sidecar, noFilm: false } }));
     await act(async () => { await vi.advanceTimersByTimeAsync(210); });
-    const latest = fake.renderProof.mock.calls[2]![0];
-    await act(async () => { film.resolve(proofReply(latest.generation)); });
+    expect(fake.renderProof).toHaveBeenCalledTimes(2); // exact film proof restored while bypass is outstanding
     expect(canvas.style.display).not.toBe('none');
     await act(async () => { bypass.resolve(proofReply(2, 'stale bypass')); });
     expect(fake.paint).toHaveBeenCalledTimes(2);

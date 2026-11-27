@@ -3,6 +3,7 @@ import { ALL_FEATURES, featureGate, fullDelta } from '@shared/params';
 import { encodeSidecar, newSidecar } from '@shared/sidecar';
 import { StockCatalog } from '@shared/stocks';
 import { captureExportFrames, exportFrame, renderProof, hostWrites, type FrameToExport } from './exporter';
+import { newMask } from '@shared/localMasks';
 import { DEFAULT_RECIPES } from './recipes';
 import { GEOMETRY_DEFAULT } from '@shared/geometry';
 import { newHole, newPair, pairFitRegion } from '@shared/pair';
@@ -30,6 +31,20 @@ function frame(): FrameToExport {
     gate: structuredClone(ALL_FEATURES), native: { width: 6000, height: 4000 } };
 }
 function recipe() { return structuredClone(DEFAULT_RECIPES[0]!); }
+
+it('retries an atomic name collision and leaves a failed candidate free for the next frame', async () => {
+  const control = { nextSuffix: new Map<string, number>() };
+  const attempted: string[] = [];
+  fake.request.mockImplementation(async (_method, args) => {
+    attempted.push(args.path);
+    if (attempted.length === 1) throw Object.assign(new Error(`destination exists: ${args.path}`), { code: 'io_error' });
+    if (attempted.length === 2) throw Object.assign(new Error('disk full'), { code: 'io_error' });
+    return { result: { path: args.path, width: 20, height: 30 }, payload: new Uint8Array() };
+  });
+  expect(await exportFrame(recipe(), frame(), catalog, ['export_frame'], control)).toMatchObject({ kind: 'failed', message: 'disk full' });
+  expect(await exportFrame(recipe(), frame(), catalog, ['export_frame'], control)).toMatchObject({ kind: 'written' });
+  expect(attempted).toEqual([attempted[0], attempted[0]!.replace('.jpg', '-2.jpg'), attempted[0]!.replace('.jpg', '-2.jpg')]);
+});
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => { resolve = r; });
@@ -45,6 +60,15 @@ beforeEach(() => {
   fake.close.mockResolvedValue(undefined);
   fake.request.mockResolvedValue({ result: { path: 'D:/out/image.jpg', width: 3000, height: 2000,
     bytes: 123, timings_ms: { total: 123 } }, payload: new Uint8Array() });
+});
+
+it('exports only enabled global and local group values in the frozen frame', async () => {
+  const f=frame(), mask=newMask('Brush',false);
+  mask.deltas.exposure=2.75;
+  f.adjustments={...f.adjustments,exposure:1,disabledGroups:['tone'],masks:[{...mask,disabledGroups:['tone']}]};
+  await exportFrame(recipe(), f, catalog, ['export_frame']);
+  expect(fake.request.mock.calls[0]![1].adjustments).toMatchObject({exposure:0,masks:[{deltas:{exposure:0}}]});
+  expect(f.adjustments.masks[0]!.deltas.exposure).toBe(2.75);
 });
 
 describe('export without film simulation', () => {

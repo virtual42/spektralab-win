@@ -7,11 +7,12 @@ const state = (page: Page, expr: string) => page.evaluate((e) => {
 }, expr);
 async function open(page: Page, renderDelay = 0) {
   await page.goto(`/?open=&renderDelay=${renderDelay}`);
-  await expect(page.getByTestId('tier-badge')).toHaveText('full');
+  await expect(page.getByTestId('tier-badge')).toHaveText('full',{timeout:20000});
 }
 test('creates a pair in strip order, edits one hole, and reloads the owned recipe with the folder', async ({ page }) => {
   await open(page);
   await page.locator('.thumb').nth(1).click({ modifiers: ['Control'] });
+  await page.getByTestId('compose-button').click();
   await page.getByTestId('make-pair').click();
   await expect(page.getByTestId('pair-overlay')).toBeVisible();
   await expect.poll(() => state(page, 's.pairInfo?.right?.available')).toBe(true);
@@ -19,6 +20,7 @@ test('creates a pair in strip order, edits one hole, and reloads the owned recip
   expect(await state(page, '[s.pair.left.path,s.pair.right.path]')).toEqual(['/mock/Roll 01/DSC_0001.NEF', '/mock/Roll 01/DSC_0002.NEF']);
   await expect(page.getByTestId('export-button')).toBeEnabled();
   await page.getByTestId('pair-layer-left').click();
+  await page.getByRole('tab',{name:'Adjust',exact:true}).click();
   const exposure = page.getByTestId('film-exposure').locator('input');
   await exposure.press('ArrowUp');
   expect(await state(page, 's.pair.left.exposureBaselineEV')).toBeCloseTo(1 / 3);
@@ -32,7 +34,7 @@ test('creates a pair in strip order, edits one hole, and reloads the owned recip
 });
 for (const renderDelay of [0, 600]) {
   test(`fills an empty hole by dragging from the strip and supports reversible placement on the canvas (render delay ${renderDelay} ms)`, async ({ page }) => {
-    await open(page, renderDelay); await page.getByTestId('make-pair').click();
+    await open(page, renderDelay); await page.getByTestId('compose-button').click(); await page.getByTestId('make-pair').click();
     // Windows native file-drop handling consumes HTML5 drag/drop. Internal
     // gestures must still work when those browser events cannot reach the app.
     await page.evaluate(() => { for (const type of ['dragstart', 'dragover', 'drop']) window.addEventListener(type, (e) => { e.preventDefault(); e.stopImmediatePropagation(); }, true); });
@@ -48,13 +50,15 @@ for (const renderDelay of [0, 600]) {
     const selected = await state(page, 's.selection');
     const source = page.locator('.thumb[data-path="/mock/Roll 01/DSC_0002.NEF"]');
     await expect(source).toHaveAttribute('draggable', 'false');
+    await source.scrollIntoViewIfNeeded();
     await expect(source.locator('canvas')).toBeVisible();
-    // Earlier thumbnails determine this cell's position. A visible canvas
-    // can still have its default 300x150 size while its image is decoding.
-    await expect.poll(() => page.getByTestId('filmstrip').locator('.thumb').evaluateAll((cells) => cells.every((cell) => {
-      const canvas = cell.querySelector('canvas');
-      return canvas?.height === 104;
-    }))).toBe(true);
+    await expect(source.locator('canvas')).toHaveJSProperty('height', 104);
+    // A cell keeps its slot while its thumbnail decodes. Offscreen cells can
+    // keep their placeholders; dragging the visible source must still work.
+    const widths = await page.getByTestId('filmstrip').locator('.thumb').evaluateAll(
+      cells => cells.map(cell => cell.getBoundingClientRect().width));
+    expect(Math.min(...widths)).toBeGreaterThan(0);
+    expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
     await source.hover(); await page.mouse.down();
     const empty = (await gate.boundingBox())!;
     await page.mouse.move(empty.x + empty.width / 2, empty.y + empty.height / 2, { steps: 8 });

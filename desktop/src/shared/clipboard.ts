@@ -5,7 +5,9 @@
 // A paste writes *settings, not solved numbers*: the target meters its own
 // exposure and fits its own Scene Placement (`placementNeedsFit`).
 
-import type { Sidecar } from './sidecar.ts';
+import { gradeKeys } from './adjustmentGroups';
+import { encodeGeometry } from './geometry';
+import { type Sidecar, newSidecar } from './sidecar.ts';
 import { jsonEqual } from './params.ts';
 import { placementIntent } from './latitude.ts';
 
@@ -13,16 +15,29 @@ export const CLIPBOARD_GROUPS = [
   'filmAndPaper',
   'exposure',
   'whiteBalance',
+  'inputNoise', 'calibration', 'printFilters', 'grading', 'points', 'effects', 'detail',
   'filmEffects',
   'printEffects',
   'scenePlacement',
+  'light',
+  'curve',
+  'colour',
+  'sceneMasks',
+  'printMasks',
+  'crop',
+  'adaptiveMasks',
 ] as const;
 export type ClipboardGroup = (typeof CLIPBOARD_GROUPS)[number];
 
 export const GROUP_PATHS: Record<ClipboardGroup, string[]> = {
-  filmAndPaper: ['params.filmStock', 'params.printStock', 'params.scanFilm', 'params.digitalIntermediate', 'params.extendedDynamicRange'],
+  filmAndPaper: ['params.filmStock', 'params.printStock', 'params.manualPrintStock', 'params.scanFilm', 'params.digitalIntermediate', 'params.extendedDynamicRange'],
   exposure: ['params.autoExposure', 'params.autoExposureMethod', 'params.exposureCompensationEV', 'params.exposureBaselineEV', 'params.printBrightnessStops'],
-  whiteBalance: ['decode.whiteBalance', 'decode.temperature', 'decode.tint', 'params.yFilterShift', 'params.mFilterShift'],
+  whiteBalance: ['decode.whiteBalance', 'decode.temperature', 'decode.tint'],
+  inputNoise:['decode.capture.noise'], calibration:['decode.capture.primaries'], printFilters:['params.yFilterShift','params.mFilterShift'],
+  grading:['adjustments.colorBalance',...gradeKeys.grading.map(k=>'adjustments.grade.'+k)],
+  points:gradeKeys.points.map(k=>'adjustments.grade.'+k),
+  effects:['adjustments.vignette',...gradeKeys.effects.map(k=>'adjustments.grade.'+k)],
+  detail:gradeKeys.detail.map(k=>'adjustments.grade.'+k),
   filmEffects: [
     'params.filmFormatMM',
     'params.filmFrame',
@@ -32,9 +47,19 @@ export const GROUP_PATHS: Record<ClipboardGroup, string[]> = {
     'params.halationActive',
     'params.glareActive',
     'params.effects',
+    'params.diffusionFilter', 'params.spectralMethod', 'params.inputGamut',
+    'params.leak',
   ],
-  printEffects: ['params.printEffects', 'params.preflashExposure'],
-  scenePlacement: ['params.sceneLatitude', 'placementNeedsFit'],
+  printEffects: ['params.printEffects', 'params.preflashExposure', 'params.enlargerDiffusion', 'params.printCurves',
+    'params.scannerBlack', 'params.scannerWhite', 'params.outputGamut'],
+  scenePlacement: ['params.sceneCurve', 'params.sceneLatitude', 'placementNeedsFit'],
+  light: ['exposure', 'contrast', 'brightness', 'highlights', 'shadows', 'blackPoint', 'whitePoint'].map(k => `adjustments.${k}`),
+  crop: ['geometry'],
+  adaptiveMasks: [],
+  sceneMasks: ['params.sceneMasks'],
+  printMasks: ['adjustments.masks'],
+  curve: ['adjustments.curves',...gradeKeys.curve.map(k=>'adjustments.grade.'+k)],
+  colour: ['temperature', 'tint', 'saturation', 'vibrance', 'hsl', 'channelMixer'].map(k=>'adjustments.'+k).concat(gradeKeys.color.map(k=>'adjustments.grade.'+k)),
 };
 
 export interface SettingsClip {
@@ -50,7 +75,8 @@ function getPath(o: Obj, path: string): unknown {
 }
 function setPath(o: Obj, path: string, value: unknown): Obj {
   const [head, ...rest] = path.split('.');
-  if (!rest.length) return { ...o, [head!]: value };
+  if (!rest.length) {const next={...o};if(value===undefined)delete next[head!];else next[head!]=value;return next;}
+  if(value===undefined && o[head!]===undefined)return o;
   return { ...o, [head!]: setPath(((o[head!] as Obj) ?? {}) as Obj, rest.join('.'), value) };
 }
 
@@ -79,7 +105,23 @@ export function applyClip(clip: SettingsClip, target: Sidecar): Sidecar {
 export function clipChanges(clip: SettingsClip, target: Sidecar): boolean {
   const next = applyClip(clip, target);
   return !jsonEqual(
-    { p: next.params, d: next.decode, f: next.placementNeedsFit },
-    { p: target.params, d: target.decode, f: target.placementNeedsFit },
+    { p: next.params, d: next.decode, a: next.adjustments, f: next.placementNeedsFit, g: next.geometry },
+    { p: target.params, d: target.decode, a: target.adjustments, f: target.placementNeedsFit, g: target.geometry },
   );
+}
+
+/** A preset carries selected settings, never the source photograph's record. */
+export function encodeSettingsClip(clip: SettingsClip): { groups: ClipboardGroup[]; settings: Obj } {
+  const data=applyClip(clip,newSidecar());
+  if(clip.groups.includes('adaptiveMasks')){
+    for(const layer of [...data.params.sceneMasks,...data.adjustments.masks])for(const p of layer.parts)if(p.recipe&&p.kind==='raster'){
+      p.raster={width:1,height:1,values:[0]};delete p.depthMap;delete p.origin;
+    }
+  }
+  const transferable = data as unknown as Obj;
+  let settings: Obj = { schemaVersion: 3 };
+  for (const group of clip.groups) for (const path of GROUP_PATHS[group]) {
+    settings = setPath(settings, path, path==='geometry'?encodeGeometry(clip.settings.geometry):structuredClone(getPath(transferable, path)));
+  }
+  return { groups: [...clip.groups], settings };
 }

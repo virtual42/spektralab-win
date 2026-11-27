@@ -1,47 +1,42 @@
 cff-version: 1.2.0
 message: |
-  SpektraLab is a native macOS application and C++ Metal render engine built on
-  Andrea Volpato's `spektrafilm`, which is where the film simulation, the
-  measured profiles and the print+scan model come from.
-
-  **If you are citing the science, cite spektrafilm, not this.** The physical
-  modelling, the profile measurements and the RA-4 print simulation are that
-  project's contribution; see the `references` section below and
-  https://github.com/andreavolpato/spektrafilm. Cite this repository only when
-  you mean the application, the C++ port of the engine, or the GPU pipeline.
-
-  SpektraLab is GPL-3.0-or-later; the profiles and the LUTs baked from them are
-  CC BY-SA 4.0 and remain Andrea Volpato's work. SpektraLab is not affiliated
-  with or endorsed by the spektrafilm project.
-
-title: "SpektraLab: a macOS application for spectral film and print simulation"
+  Cite this repository for the Windows application and Vulkan implementation.
+  Cite Hanze Qiu's SpektraLab for the native desktop port and Andrea Volpato's
+  spektrafilm for the spectral film and print model and its original profiles.
+  Both upstream references are listed below.
+title: "SpektraLab for Windows"
 abstract: |
-  SpektraLab develops a scene-linear photograph through a virtual film
-  negative and a print, on the GPU, interactively. It is a SwiftUI application
-  with a C++/Metal port of the spektrafilm render engine compiled into it, held
-  to the Python reference at float32 storage epsilon by a set of parity
-  harnesses. It contributes the application and the engine port; the spectral
-  modelling it renders is spektrafilm's.
+  A portable photographic darkroom for Windows x64. A C++/Vulkan engine
+  simulates film and print exposure from camera RAW and raster images.
+  The desktop application supports local masks, soft proofing and batch export.
 
 authors:
-  - family-names: "Qiu"
-    given-names: "Hanze"
+  - name: "SpektraLab Windows contributors"
 
-version: "0.3"
+version: "1.3.4-beta.4"
 license: "GPL-3.0-or-later"
-repository-code: "https://github.com/JamesQiu2005/SpektraLab"
-url: "https://github.com/JamesQiu2005/SpektraLab"
+repository-code: "https://github.com/virtual42/spektralab-win"
+url: "https://github.com/virtual42/spektralab-win"
 
 keywords:
   - "film emulation"
   - "spectral imaging"
   - "color science"
   - "RA-4 print simulation"
-  - "Metal"
-  - "macOS"
+  - "Vulkan"
+  - "Windows"
   - "GPU rendering"
 
 references:
+  - type: "software"
+    title: "SpektraLab"
+    authors:
+      - family-names: "Qiu"
+        given-names: "Hanze"
+    repository-code: "https://github.com/JamesQiu2005/SpektraLab"
+    version: "2.4.1"
+    commit: "f61769b6779632497cb9c457945326c8de45436e"
+    license: "GPL-3.0-or-later"
   - type: "software"
     title: "spektrafilm: spectral simulation of analog photography"
     abstract: |

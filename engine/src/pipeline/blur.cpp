@@ -19,6 +19,71 @@ void broadcast3(const double* src, double dst[3], double fallback) {
     dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
 }
 
+#ifdef _WIN32
+bool fir_banded(gpu::Gpu* gpu, const Image& src, const Image* acc, Image& dst, uint32_t radius,
+                const gpu::BufferRef& weights, const gpu::BufferRef& mix_weights, std::string& error) {
+    using gpu::Arg;
+    const size_t stride = size_t(src.w)*3*sizeof(float);
+    const uint32_t max_rows = uint32_t((16u << 20) / stride);
+    const uint32_t inner = std::min(src.h,max_rows > 2*radius ? max_rows-2*radius : 1u);
+    const size_t capacity = std::min(src.h,inner+2*radius)*stride;
+    auto pixels=gpu->alloc_scanline_tile(capacity,error), vertical=gpu->alloc_scanline_tile(capacity,error);
+    auto mix=acc ? gpu->alloc_scanline_tile(capacity,error) : pixels;
+    if (!pixels || !vertical || !mix) return false;
+    for (uint32_t y=0; y<src.h; y+=inner) {
+        const uint32_t count=std::min(inner,src.h-y), first=y>radius ? y-radius : 0;
+        const uint32_t rows=std::min(src.h,y+count+radius)-first;
+        const size_t bytes=size_t(rows)*stride, threads=size_t(rows)*src.w;
+        if (!gpu->copy(pixels.get(),0,src.buf.get(),first*stride,bytes,error) ||
+            (acc && !gpu->copy(mix.get(),0,acc->buf.get(),first*stride,bytes,error))) return false;
+        uint32_t meta[]={rows,src.w,radius,0,0,0};
+        if (!gpu->dispatch("spk_sep_fir_acc",{Arg::buf(pixels),Arg::buf(weights),Arg::buf(pixels),Arg::buf(mix_weights),
+                           Arg::inline_bytes(meta,6),Arg::buf(vertical)},threads,error)) return false;
+        meta[3]=1; meta[4]=acc ? 1:0;
+        if (!gpu->dispatch("spk_sep_fir_acc",{Arg::buf(vertical),Arg::buf(weights),Arg::buf(mix),Arg::buf(mix_weights),
+                           Arg::inline_bytes(meta,6),Arg::buf(pixels)},threads,error) ||
+            !gpu->copy(dst.buf.get(),y*stride,pixels.get(),(y-first)*stride,count*stride,error)) return false;
+    }
+    return true;
+}
+
+bool iir_pass_banded(gpu::Gpu* gpu, const Image& src, const Image* acc, Image& dst, bool horizontal,
+                     const gpu::BufferRef& coef, const gpu::BufferRef& active,
+                     const gpu::BufferRef& weights, Blur::SweepReport* report, std::string& error) {
+    using gpu::Arg;
+    const uint32_t lines = horizontal ? src.h : src.w, length = horizontal ? src.w : src.h;
+    const uint32_t block = std::min(lines, std::max(1u, uint32_t((16u << 20) / (size_t(length)*3*sizeof(float)))));
+    const size_t bytes = size_t(block) * length * 3 * sizeof(float);
+    auto tile = gpu->alloc_scanline_tile(bytes,error);
+    auto mix = acc ? gpu->alloc_scanline_tile(bytes,error) : tile;
+    if (!tile || !mix) return false;
+    for (uint32_t first = 0; first < lines; first += block) {
+        const uint32_t n = std::min(block, lines-first);
+        // Transfer contiguous row spans with the copy engine. A compute shader
+        // reading or scattering individual floats across imported host pages
+        // turns every scanline sweep into millions of PCIe transactions.
+        const size_t stride=size_t(src.w)*3*sizeof(float);
+        const size_t offset=horizontal?first*stride:size_t(first)*3*sizeof(float);
+        const size_t row_bytes=horizontal?stride:size_t(n)*3*sizeof(float);
+        const uint32_t rows=horizontal?n:src.h;
+        auto gather = [&](const gpu::BufferRef& input,const gpu::BufferRef& output){
+            return gpu->copy_rows(output.get(),0,row_bytes,input.get(),offset,stride,row_bytes,rows,error);
+        };
+        if(!gather(src.buf,tile)||(acc&&!gather(acc->buf,mix)))return false;
+        const uint32_t scan[] = {rows,horizontal?src.w:n,uint32_t(acc != nullptr),uint32_t(horizontal)};
+        if (!gpu->dispatch("spk_iir_df_acc", {Arg::buf(tile),Arg::buf(coef),Arg::buf(active),
+                Arg::buf(mix),Arg::buf(weights),Arg::inline_bytes(scan,4),Arg::buf(tile)}, size_t(n)*3,error)) return false;
+        if(!gpu->copy_rows(dst.buf.get(),offset,stride,tile.get(),0,row_bytes,row_bytes,rows,error))return false;
+        if (report) {
+            report->launches += acc ? 4 : 3;
+            if (horizontal) report->bands.push_back({first,n});
+            else if (first==0) report->bands.push_back({0,src.h});
+        }
+    }
+    return true;
+}
+#endif
+
 }  // namespace
 
 bool Blur::alloc_like(const Image& img, Image& out, std::string& error) {
@@ -60,6 +125,13 @@ bool Blur::fir(Image img, const double sigmas[3], double truncate, const bool ac
     // rides on the second pass.
     Image tmp;
     if (!alloc_like(img, tmp, error)) return false;
+#ifdef _WIN32
+    if (gpu_->uses_host_pages(img.buf.get()) || gpu_->uses_host_pages(tmp.buf.get()) ||
+        (acc && gpu_->uses_host_pages(acc->buf.get()))) {
+        out = std::move(tmp);
+        return fir_banded(gpu_,img,acc,out,uint32_t(R),w,wt_buf,error);
+    }
+#endif
     if (!consume_input && !alloc_like(img, out, error)) return false;
     const uint32_t meta_v[6] = {img.h, img.w, uint32_t(R), 0, 0, 0};
     const uint32_t meta_h[6] = {img.h, img.w, uint32_t(R), 1, acc ? 1u : 0u, 0};
@@ -119,6 +191,13 @@ bool Blur::iir(const Image& img, const double sigmas[3], const bool active[3],
     // back. Those are gone, and the arithmetic is untouched -- the same
     // instructions in the same order, at different addresses.
     if (!alloc_like(img, out, error)) return false;
+#ifdef _WIN32
+    if (gpu_->uses_host_pages(img.buf.get()) || gpu_->uses_host_pages(out.buf.get()) ||
+        (acc && gpu_->uses_host_pages(acc->buf.get()))) {
+        return iir_pass_banded(gpu_,img,nullptr,out,true,coef_buf,act_buf,wt_buf,sweep_report_,error) &&
+               iir_pass_banded(gpu_,out,acc,out,false,coef_buf,act_buf,wt_buf,sweep_report_,error);
+    }
+#endif
     const Image* dummy = acc ? acc : &img;
     // **Horizontal first, and the order is not a detail.** The reference's
     // `_gaussian_filter_2d_large` is `_iir_horizontal` then `_iir_vertical`,

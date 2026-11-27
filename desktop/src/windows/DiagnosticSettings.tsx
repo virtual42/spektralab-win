@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { PillMenu, ToggleRow } from '../controls/controls';
+import { ParameterReset, PillMenu, ToggleRow } from '../controls/controls';
 import { host } from '../host/client';
 import { inTauri } from '../host/transport';
 import { platform, type AppPaths } from '../platform';
 import { tz } from '../i18n';
 import { diagnosticReport } from './diagnosticReport';
 
+// Keep the preference defaults in sync with diagnostics.rs.
+const retentionDefaults = {days:7, megabytes:100, files:20};
 interface DiagnosticConfig {
   level: 'error' | 'info' | 'debug'; per_node: boolean; export_job_log: boolean;
   days: number; megabytes: number; files: number; directory: string | null;
@@ -62,8 +64,9 @@ export function DiagnosticSettings({ paths, hello, includePaths }: { paths: AppP
     {draft && status && <div className="settings-group">
       <h3>{tz('Log retention', '日志保留')}</h3>
       {([['days', 1, 365, tz('Days', '天')], ['megabytes', 10, 10000, 'MB'], ['files', 1, 500, tz('Files', '文件')]] as const).map(([key, min, max, label]) =>
-        <label key={key} className="row" style={{ justifyContent: 'space-between' }}>{label}<input aria-label={label} type="number" min={min} max={max} disabled={busy}
-          value={Number.isNaN(draft[key]) ? '' : draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value === '' ? NaN : Number(e.target.value) })} style={{ width: 90 }} /></label>)}
+        <div key={key} className="row"><ParameterReset label={label} disabled={busy || draft[key]===retentionDefaults[key]} onReset={()=>setDraft({...draft,[key]:retentionDefaults[key]})}/>
+          <label className="retention-limit">{label}<input aria-label={label} type="number" min={min} max={max} disabled={busy}
+          value={Number.isNaN(draft[key]) ? '' : draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value === '' ? NaN : Number(e.target.value) })} style={{ width: 90 }} /></label></div>)}
       <p className="caption">{tz('Oldest owned log files are removed at launch, after changing limits and periodically while the engine is idle. The active log is kept; older rotations can be removed.', '启动时、修改上限后及引擎空闲时定期清理最旧的本应用日志。保留当前正在写入的日志，之前轮换的日志可以清理。')}</p>
       <div className="row" style={{ gap: 8 }}>
         <button className="btn" disabled={busy} onClick={() => void action(() => save(draft))}>{tz('Apply retention', '应用保留设置')}</button>

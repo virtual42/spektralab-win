@@ -10,7 +10,7 @@ import type { HelloResult } from '@shared/protocol';
 vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: () => ({
   setParams: async () => ({}), render: async () => ({ width: 6, height: 4, data: new Uint8Array(96), ms: 1 }),
 }) }));
-vi.mock('../platform', () => ({ platform: () => ({ log: vi.fn(), sidecarSave: async () => '' }),
+vi.mock('../platform', () => ({ platform: () => ({ storeRead: async () => null, storeWrite: async () => {}, log: vi.fn(), sidecarSave: async () => '' }),
   baseName: (p: string) => p, dirName: (p: string) => p }));
 import { sessionStore } from '../state/session';
 import { settingsStore } from '../state/settings';

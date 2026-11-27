@@ -21,7 +21,7 @@ Python film-model reference.
 ## Requirements and build
 
 The validated toolchain is 64-bit MinGW GCC 15.2 and CMake/CTest 3.25.0 on
-Windows, with an NVIDIA GeForce RTX 5070 Ti. MSVC and other GPU vendors have
+Windows, with an NVIDIA GPU. MSVC and other GPU vendors have
 not completed the same acceptance tests.
 
 Install a C++20 MinGW compiler, CMake/CTest and Vulkan development tools. Put
@@ -128,26 +128,14 @@ The same flag is needed for the host-only directory used for packaging
 `CMAKE_EXE_LINKER_FLAGS` is not enough: CMake emits it before the archives,
 where it resolves nothing.
 
-### Packaging the desktop installer
+### Packaging the Windows portable editions
 
-`desktop/scripts/build-agent.mjs` stages the agent CLI and requires the pinned
-Node **v24.19.0** runtime. Point packaging at one before running it:
-
-```powershell
-$env:SPEKTRALAB_NODE_RUNTIME = 'D:\path\to\node-v24.19.0-win-x64\node.exe'
-npm run package:win   # from desktop/
-```
-
-Without it packaging stops at `Packaging needs the verified Node v24.19.0
-runtime (SPEKTRALAB_NODE_RUNTIME)`. The installer is built from the staged host
-in `build/host-win-x64`, so rebuild and restage that host after engine changes
-(`engine/stage-host.sh` needs Git Bash on Windows and
-`SPEKTRALAB_DEPS_DIR` pointing at the LibRaw and Vulkan-Headers trees).
+Build the standard and full offline ZIPs from one staged host. Rebuild and restage `build/host-win-x64` after engine changes (`engine/stage-host.sh` uses Git Bash on Windows and `SPEKTRALAB_DEPS_DIR` for the LibRaw and Vulkan-Headers trees). The CLI uses the pinned Windows x64 Node v24.19.0 runtime. The release guide covers the native and cross toolchains, model weights, output layout and archive checks. [Windows portable release guide](../desktop/docs/WINDOWS-RELEASES.md)
 
 ### TypeScript desktop shell
 
-The current Windows/Linux editor is the Tauri application under `desktop/`;
-follow [its build instructions](../desktop/README.md) and build its web assets
+The current Windows/Linux editor is the Tauri application under `desktop/`.
+Follow the [Windows build instructions](../desktop/docs/WINDOWS-RELEASES.md#build-and-verify) and build its web assets
 before compiling with `tauri/custom-protocol`. Its Rust library is an `rlib`
 used by the desktop executable and unit tests. It has no public Rust C ABI or
 mobile library target, so the template's unused `staticlib`/`cdylib` outputs
@@ -280,3 +268,43 @@ points also accept `--library` (`--dylib` is an alias). Environment overrides
 are `SPEKTRAFILM_ENGINE_LIBRARY` and `SPEKTRAFILM_ENGINE_RESOURCES`. External
 Metal/Python film-model parity requires a matching reference checkout or
 independently produced outputs; the local gates do not provide that oracle.
+
+### One RAW through Windows and official spektrafilm
+
+On 2026-11-27, the Windows Vulkan engine (GPU) and the official Python pipeline rendered the same Fujifilm X-T5 cat photograph. LibRaw, via rawpy, decoded the RAW once per run to scene-linear sRGB. Both pipelines received the same 1024 × 682 float32 array (SHA-256 `1b7ea5805e3a883c1dcf048b75797e6f39724c4eb791b0fbfe14b1ca24f2d2c6`). The original RAF has SHA-256 `b77b0352a02c5a9272f5e4ee0bfb9ba270cf7482a727f5ffb91cf1d41a280e2c`. [RAW sample 7271](https://raw.pixls.us/getfile.php/7271/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20%2816%3A9%29.RAF) · [Official reference commit](https://github.com/andreavolpato/spektrafilm/tree/3bb2c2d2801ff68b92019cf1dbcbb133d60832bc)
+
+| Output | Configurations | Maximum channel error, RGB16 | Highest mean absolute channel error, RGB16 | Cached slide renders identical to fresh renders |
+|---|---:|---:|---:|---:|
+| sRGB | 27/27 | 1 | 0.054 | 4/4 |
+| ProPhoto RGB | 27/27 | 1 | 0.045 | 4/4 |
+
+The 27 configurations cover Portra 400 on Portra Endura, each of the seven paper development controls, four enlarger filters, camera and enlarger diffusion together and separately, Hanatos and Mallett reconstruction, input and output gamut compression choices, a combined print, and all four black/white point settings for a direct Provia 100F scan. Each active setting was also checked against the corresponding baseline to confirm it changed pixels in both pipelines. Grain, print glare, automatic exposure, halation and DIR couplers were disabled for this deterministic comparison. The separate cache check switches both scan controls during a single editing session.
+
+Set `PYTHONPATH` to the reference checkout's `src` directory and run in its Python environment with rawpy and Pillow installed. Use the native library and resource directory from the Windows build. MinGW builds may also need `--dll-directory` pointing to their runtime DLLs.
+
+```powershell
+$env:OMP_NUM_THREADS = '1'
+foreach ($space in 'sRGB', 'ProPhoto RGB') {
+    python engine/tests/parity_upstream_photo.py sample.RAF --space $space --size 1024 --library build/windows-release/engine/spektrafilm_engine.dll --resources build/windows-release/engine/resources
+}
+```
+
+### A print against public spektrafilm
+
+`tests/parity_upstream_chart.py` uses the public Python runtime directly. Activate the reference environment, point `PYTHONPATH` at the reference checkout and run the chart from the SpektraLab repository root.
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path '..\spektrafilm\src').Path
+python engine/tests/parity_upstream_chart.py --library build/windows-release/engine/spektrafilm_engine.dll --resources build/windows-release/engine/resources
+```
+
+For a MinGW build whose runtime DLLs are in a separate directory, append `--dll-directory` followed by its `bin` directory. To test the published assets, point `--resources` at the extracted portable package's `host/engine`. The reference used here is [spektrafilm at 3bb2c2d2](https://github.com/andreavolpato/spektrafilm/tree/3bb2c2d2801ff68b92019cf1dbcbb133d60832bc).
+
+On 2026-11-27, the Windows Vulkan engine on an NVIDIA GPU rendered a 192 × 96 linear sRGB chart through Portra 400 and Portra Endura with the standard beta.4 ZIP's resources. The chart contains an 18% grey patch, a near-white patch and six saturated colours. Grain, print glare, metering and automatic print exposure compensation were disabled. Both pipelines produced encoded sRGB prints at full resolution.
+
+| Camera exposure | Centre of 18% grey in both outputs (RGB16) | Largest full-frame difference (16-bit codes) | Largest absolute difference against the float reference |
+|---|---|---:|---:|
+| 0 EV | 29794, 29751, 29752 | 1 | 1.25 × 10⁻⁵ |
+| +1 EV | 41747, 42405, 42764 | 1 | 1.13 × 10⁻⁵ |
+
+All eight patch centres matched at both exposures. As a control, offsetting only the native camera exposure by +0.02 EV produced a 491-code maximum difference and failed the existing full-frame tolerance. This test covers deterministic SDR prints for this material pair. [Chart and comparison](tests/parity_upstream_chart.py) · [Full-frame tolerances](tests/parity_render.py)

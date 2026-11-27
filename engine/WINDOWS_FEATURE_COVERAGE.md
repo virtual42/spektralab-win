@@ -2,7 +2,7 @@
 
 This table describes the port rooted at upstream `8a318743` and integrated
 with the author's `Windows_Port` starting point `61bfc49`. The acceptance hardware
-was Windows, MinGW GCC 15.2, Vulkan and RTX 5070 Ti. It does not imply that
+was Windows, MinGW GCC 15.2, Vulkan and Windows GPU. It does not imply that
 every stock, camera, parameter combination or later upstream feature is
 supported. Later features require explicit porting and validation.
 

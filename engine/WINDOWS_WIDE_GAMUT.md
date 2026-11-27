@@ -76,13 +76,6 @@ system DLLs. Codecs' licenses are staged under `engine/host/third-party/codecs`.
 
 ## Validation records
 
-Workspace records are under `D:/SpektraLab-win/validation/widegamut-20261012`;
-RAW equivalence is under `validation/raw-openmp-20261012`; fixed-source codec
-tests are under `build-codecs-20261012`. The local app is
-`validation/widegamut-20261012/app/spektralab.exe`. Validation initially produced
-no archive or Git submission. A subsequent user request authorizes a portable
-release and submission to `Windows_Linux`; that release reuses these checked
-binaries and records its exact commit and file hashes in `BUILD-MANIFEST.json`.
 
 Verified before final performance runs:
 
@@ -115,7 +108,7 @@ Verified before final performance runs:
 
 Mac/Metal runtime parity, Intel iGPU and physical wide-gamut/multiple-monitor
 behavior remain external acceptance items. Browser emulation of capabilities
-and this RTX 5070 Ti cannot replace them. Metal additions were source-reviewed
+and this Windows GPU cannot replace them. Metal additions were source-reviewed
 for platform guards; no Mac runtime claim is made.
 
 ## Performance and batch policy
@@ -133,7 +126,7 @@ one GPU task and one CPU encoder, at most one waiting image and an extra budget
 of `min(1GiB, 25% current available memory)`. No next-RAW predecode is introduced.
 An estimated ceiling alone does not enable concurrency.
 
-Measured on the RTX 5070 Ti with the 4688x7028 Sony ARW (32,947,264 pixels):
+Measured on the Windows GPU with the 4688x7028 Sony ARW (32,947,264 pixels):
 
 | Measurement | Old median | New median | New range |
 | --- | ---: | ---: | ---: |

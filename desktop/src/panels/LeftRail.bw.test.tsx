@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionState } from '../state/session';
-import type { SettingsStore } from '../state/settings';
+import { settingsStore, type SettingsStore } from '../state/settings';
 import stockData from '../../../modern_UI/Spektrafilm/Spektrafilm/Resources/StockCatalog.json';
 import { StockCatalog } from '@shared/stocks';
 import { newSidecar } from '@shared/sidecar';
@@ -15,10 +15,10 @@ const fake = vi.hoisted(() => ({ selectFilm: vi.fn(), selectPaper: vi.fn(), setP
 vi.mock('../state/session', async () => {
   const { createStore } = await import('zustand/vanilla');
   const { useStore } = await import('zustand');
-  const sessionStore = createStore<SessionState>(() => ({} as SessionState));
+  const sessionStore = createStore<SessionState>(() => ({undo:[],redo:[]} as unknown as SessionState));
   return { sessionStore, useSession: <T,>(selector: (s: SessionState) => T) => useStore(sessionStore, selector),
     resetFilmStock: vi.fn(),
-  selectFilmStock: fake.selectFilm, selectPrintStock: fake.selectPaper, setParams: fake.setParams,
+  selectFilmStock: fake.selectFilm, selectPrintStock: fake.selectPaper, useRecommendedPrintStock: vi.fn(), setParams: fake.setParams,
     toggleNoFilm: fake.toggleNoFilm,
     setEnlarger: fake.setParams, resetEnlarger: vi.fn(), enlargerParams: (s: SessionState) => s.sidecar.params,
     canMakePair: () => false, makePair: vi.fn(),
@@ -27,11 +27,10 @@ vi.mock('../state/session', async () => {
   };
 });
 vi.mock('../state/settings', () => {
-  const state = { collapsedSections: {}, set: vi.fn(), toggleSection: vi.fn() } as unknown as SettingsStore;
+  const state = { leftModule:'materials', collapsedSections: {}, panelOrder: {}, set: vi.fn(), toggleSection: vi.fn() } as unknown as SettingsStore;
   return { settingsStore: { getState: () => state }, useSettings: <T,>(selector: (s: SettingsStore) => T) => selector(state) };
 });
 vi.mock('../canvas/output', () => ({ useOutput: () => null }));
-vi.mock('./PairSection', () => ({ PairSection: () => null }));
 import { sessionStore } from '../state/session';
 import { setLanguage } from '../i18n';
 import { LeftRail } from './LeftRail';
@@ -47,6 +46,7 @@ async function click(el: Element) {
   await act(async () => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
 }
 beforeEach(() => {
+  settingsStore.getState().leftModule='materials';
   vi.clearAllMocks();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('React', React);
@@ -95,6 +95,7 @@ describe('black-and-white picker behavior', () => {
     expect(fake.toggleNoFilm).not.toHaveBeenCalled();
   });
   it('keeps unavailable Film Edge and Date Back controls inert, then enables the verified capability', async () => {
+    settingsStore.getState().leftModule='process';
     await mount();
     await click(div.querySelector('[data-testid=film-edge-enable]')!);
     await click(div.querySelector('[data-testid=date-back-enable]')!);

@@ -580,7 +580,13 @@ int main(int argc, char** argv) {
         settings_defaults();
         conversion();
         viewport_geometry();
-        if (argc == 5 && std::string(argv[1]) == "--film-policy") {
+        if (argc == 3 && std::string(argv[1]) == "--catalog") {
+            const auto catalog = read_catalog(fs::path(reinterpret_cast<const char8_t*>(argv[2])));
+            const auto& films = catalog.films;
+            check(std::any_of(films.begin(), films.end(), [](const Stock& stock) {
+                return stock.id == "cinestill_800t" && stock.label == "CineStill 800T" && !stock.is_positive;
+            }), "Bundled catalogue did not resolve CineStill 800T");
+        } else if (argc == 5 && std::string(argv[1]) == "--film-policy") {
             film_policy(fs::path(reinterpret_cast<const char8_t*>(argv[2])),
                         fs::path(reinterpret_cast<const char8_t*>(argv[3])),
                         fs::path(reinterpret_cast<const char8_t*>(argv[4])));

@@ -14,6 +14,8 @@ export interface FileEntry {
 }
 
 export interface AppPaths {
+  portable?: boolean;
+  cache?: string;
   appData: string;
   sidecars: string;
   logs: string;
@@ -28,7 +30,7 @@ export interface Platform {
   listImages(dir: string): Promise<FileEntry[]>;
   expandPaths(paths: string[]): Promise<FileEntry[]>;
   sidecarLoad(image: string): Promise<unknown | null>;
-  sidecarSave(image: string, sidecar: unknown): Promise<string>;
+  sidecarSave(image: string, sidecar: unknown, history?: { name: string; value: unknown }): Promise<string>;
   sidecarPath(image: string): Promise<string>;
   workspaceBegin(): Promise<number>;
   workspaceEnd(token: number): Promise<void>;
@@ -38,6 +40,8 @@ export interface Platform {
   pairSave(path: string, value: unknown): Promise<void>;
   pairList(folder: string): Promise<FileEntry[]>;
   pairDelete(path: string): Promise<void>;
+  watermarkImport(bytes: number[]): Promise<string>;
+  libraryCall(request: Record<string, unknown>): Promise<unknown>;
   storeRead(area: string, name: string): Promise<unknown | null>;
   storeWrite(area: string, name: string, value: unknown): Promise<void>;
   takeLaunchPaths(): Promise<string[]>;
@@ -45,7 +49,7 @@ export interface Platform {
   ensureDir(path: string): Promise<void>;
   appPaths(): Promise<AppPaths>;
   pickFolder(title: string): Promise<string | null>;
-  pickFiles(title: string): Promise<string[]>;
+  pickFiles(title: string, extensions?: string[]): Promise<string[]>;
   pickSave(title: string, defaultPath: string, ext: string): Promise<string | null>;
   reveal(path: string): Promise<void>;
   openUrl(url: string): Promise<void>;

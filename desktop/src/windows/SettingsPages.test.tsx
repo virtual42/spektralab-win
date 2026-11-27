@@ -1,3 +1,5 @@
+import type * as ControlsModule from '../controls/controls';
+import type * as I18nModule from '../i18n';
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -7,14 +9,15 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('../host/transport', () => ({ inTauri: () => true }));
 vi.mock('../host/client', () => ({ host: () => ({ memoryReport: mocks.report }) }));
 vi.mock('../state/displayCache', () => ({ displayCacheStatus: mocks.cache, clearDisplayCache: mocks.clear, configureDisplayCache: mocks.configure, setDisplayCacheDirectory: mocks.directory }));
-vi.mock('../platform', () => ({ platform: () => ({ reveal: vi.fn(), openUrl: vi.fn(), pickFolder: mocks.pickFolder }) }));
-vi.mock('../i18n', () => ({ tz: (s: string) => s }));
-vi.mock('../controls/controls', () => ({ ToggleRow: (p: { label: string; disabled: boolean; on: boolean; onChange: (v: boolean) => void }) =>
+vi.mock('../platform', () => ({ platform: () => ({ appPaths: async () => ({portable:false}), reveal: vi.fn(), openUrl: vi.fn(), pickFolder: mocks.pickFolder }) }));
+vi.mock('../i18n', async (original) => ({ ...await original<typeof I18nModule>(), tz: (s: string) => s, tl: (s: string) => s }));
+vi.mock('../controls/controls', async original => ({
+  ...await original<typeof ControlsModule>(), ToggleRow: (p: { label: string; disabled: boolean; on: boolean; onChange: (v: boolean) => void }) =>
   <button disabled={p.disabled} aria-pressed={p.on} onClick={() => p.onChange(!p.on)}>{p.label}</button> }));
 import { AgentsSettings, MemorySettings, UpdateSettings, formatBytes } from './SettingsPages';
 let root: Root, div: HTMLDivElement;
 beforeEach(() => {
-  vi.stubGlobal('React', React); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.clearAllMocks();
+  vi.stubGlobal('React', React); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.clearAllMocks(); mocks.invoke.mockResolvedValue([]);
   div = document.createElement('div'); document.body.append(div); root = createRoot(div);
 });
 afterEach(async () => { await act(async () => root.unmount()); div.remove(); vi.unstubAllGlobals(); });

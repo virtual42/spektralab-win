@@ -17,9 +17,11 @@ export function tauriTransport(): Transport {
   // listen() registers through async IPC. Do not read a startup snapshot
   // until registration finishes, or a ready event can fall into the gap.
   let stateSubscription: Promise<unknown> = Promise.resolve();
+  let eventSubscription: Promise<unknown> = Promise.resolve();
   return {
     kind: 'tauri',
     async request(method, params, opts: RequestOptions = {}) {
+      if (method==='segment_source'||method==='smart_mask') await eventSubscription;
       if (opts.payload) {
         const body = encodeFrame({ method, params, timeout_ms: opts.timeoutMs }, opts.payload);
         const buf = await invoke<ArrayBuffer>('host_request_upload', body);
@@ -39,7 +41,8 @@ export function tauriTransport(): Transport {
     },
     onEvent(cb) {
       const un = listen<Record<string, unknown>>('host-event', (e) => cb(e.payload));
-      return () => void un.then((f) => f());
+      eventSubscription = un;
+      return () => void un.then((f) => f()).catch(()=>{});
     },
     restart: () => invoke('host_restart'),
     diagnostics: () => invoke('host_diagnostics'),

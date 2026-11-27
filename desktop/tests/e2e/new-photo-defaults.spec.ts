@@ -14,17 +14,26 @@ async function preferences(page: Page) {
   await page.getByRole('button', { name: 'General', exact: true }).click();
 }
 
+const followPreviousStocks = (page: Page) => page.getByTestId('new-photo-defaults').getByRole('checkbox');
+
 async function openPhoto(page: Page, path: string) {
   await page.evaluate((p) => (window as unknown as { __spkOpenPaths(paths: string[]): void }).__spkOpenPaths([p]), path);
   await expect.poll(() => page.evaluate(() => (window as unknown as { __spk: App }).__spk.sessionStore.getState().selection)).toBe(path);
   await expect(page.getByTestId('tier-badge')).toHaveText('full');
 }
 
-test('new-photo preferences survive restart and preserve the current and saved photographs', async ({ page }) => {
+test('new photos follow both stocks by default, and fixed preferences survive restart and preserve saved edits', async ({ page }) => {
   await page.goto('/?open=');
   await expect(page.getByTestId('tier-badge')).toHaveText('full');
-  const current = await stocks(page);
+  const current = { film: 'kodak_portra_160', paper: 'kodak_ektacolor_edge', scan: false };
+  await page.locator(`[data-stock="${current.film}"]`).click();
+  await page.locator(`[data-stock="${current.paper}"]`).click();
+  await openPhoto(page, '/mock/New defaults/followed.ARW');
+  expect(await stocks(page)).toEqual(current);
+
   await preferences(page);
+  await expect(followPreviousStocks(page)).toBeChecked();
+  await followPreviousStocks(page).uncheck();
   await page.getByTestId('new-photo-film').click();
   await page.getByRole('menuitem', { name: 'Kodak Gold 200', exact: true }).click();
   await page.getByTestId('new-photo-paper').click();
@@ -49,6 +58,7 @@ test('settings offer compatible silver paper, direct scans and a reset without e
   await page.goto('/?open=');
   await expect(page.getByTestId('tier-badge')).toHaveText('full');
   await preferences(page);
+  await followPreviousStocks(page).uncheck();
   await page.getByTestId('new-photo-film').click();
   await page.getByRole('menuitem', { name: 'Kodak Tri-X 400', exact: true }).click();
   await expect(page.getByTestId('new-photo-paper')).toHaveText('Ilford Multigrade IV RC');

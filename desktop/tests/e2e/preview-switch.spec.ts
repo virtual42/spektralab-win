@@ -59,6 +59,8 @@ test('camera fallback draws real pixels on all surfaces before decode, then show
   }, cameraColors);
   await expect(page.getByTestId('camera-preview-badge')).toBeVisible();
   await expect.poll(async () => (await surfaces(page)).navSize).toEqual([256, 128]);
+  await expect(page.getByTestId('histogram-toggle')).toHaveAttribute('aria-expanded','false');
+  await page.getByTestId('histogram-toggle').click();
   await expect(page.getByTestId('histogram')).toBeVisible();
   const original = await surfaces(page);
   expect(original.glError).toBe(0);

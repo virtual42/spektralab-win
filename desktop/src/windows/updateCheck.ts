@@ -1,7 +1,7 @@
-// A user-initiated release check, never an installer. The Mac release number
-// alone says nothing about an available Windows build.
-const REPO = 'https://github.com/JamesQiu2005/SpektraLab';
-export const RELEASE_API = 'https://api.github.com/repos/JamesQiu2005/SpektraLab/releases?per_page=30';
+// The Windows port has its own release feed and portable asset names.
+const repository = 'virtual42/spektralab-win';
+const REPO = `https://github.com/${repository}`;
+export const RELEASE_API = `https://api.github.com/repos/${repository}/releases?per_page=30`;
 export type UpdateStatus = { kind: 'available' | 'current'; version: string; url: string; asset: string }
   | { kind: 'unavailable' | 'failed'; reason: string };
 
@@ -22,11 +22,6 @@ function compare(a: ReleaseVersion, b: ReleaseVersion) {
   return ranks.indexOf(a.pre.label) - ranks.indexOf(b.pre.label) || a.pre.sequence - b.pre.sequence;
 }
 function displayVersion(v: ReleaseVersion) { return v.parts.join('.') + (v.pre ? `-${v.pre.label}.${v.pre.sequence}` : ''); }
-function officialUrl(value: unknown, prefix: string) {
-  if (typeof value !== 'string' || !value.startsWith(prefix)) return false;
-  try { const u = new URL(value); return !u.username && !u.password && !u.search && !u.hash && u.origin === 'https://github.com'; }
-  catch { return false; }
-}
 export function selectWindowsRelease(body: unknown, currentVersion: string): UpdateStatus {
   const installed = version(currentVersion);
   if (!installed) return { kind: 'failed', reason: 'This build has no comparable release version.' };
@@ -35,24 +30,24 @@ export function selectWindowsRelease(body: unknown, currentVersion: string): Upd
   for (const r of body) {
     if (!r || r.draft !== false || typeof r.prerelease !== 'boolean' || !Array.isArray(r.assets)) continue;
     const v = version(r.tag_name);
-    if (!v || !officialUrl(r.html_url, REPO + '/releases/tag/')) continue;
+    if (!v || r.html_url !== `${REPO}/releases/tag/${r.tag_name}`) continue;
     const windowsTag = /^spektralab-windows-v|[-_]windows(?:[-_]x64)?$/i.test(r.tag_name);
     // A beta follows the independent Windows line, not a numerically equal
-    // stable Mac tag carrying an older rolling Windows installer.
+    // stable tag from a different release line.
     if (installed.pre && !windowsTag) continue;
     if (r.prerelease !== Boolean(v.pre) || (v.pre && (!installed.pre || !windowsTag))) continue;
-    const asset = r.assets.find((a: { name?: unknown; browser_download_url?: unknown; size?: unknown; state?: unknown }) => {
-      if (typeof a?.name !== 'string' || typeof a.size !== 'number' || a.size <= 0 || a.state !== 'uploaded') return false;
-      const n = a.name.toLowerCase();
-      return n.includes('spektralab') && /(?:^|[-_. ])(?:windows|win64|win32|win)(?:[-_. ]|$)/.test(n)
-        && /(?:^|[-_. ])(?:x64|amd64|win64)(?:[-_. ]|$)/.test(n)
-        && !/(?:darwin|macos|arm64|aarch64|source|symbols|debug)/.test(n)
-        && /\.(?:zip|7z|exe|msi)$/.test(n) && officialUrl(a.browser_download_url, REPO + '/releases/download/');
-    });
-    if (asset) matches.push({ version: v, url: r.html_url, asset: asset.name });
+    const stem = `SpektraLab-${displayVersion(v)}-windows-x64-classic`;
+    for (const name of [stem + '-portable.zip', stem + '-offline-portable.zip']) {
+      const download = `${REPO}/releases/download/${r.tag_name}/${name}`;
+      if (r.assets.some((a: { name?: unknown; size?: unknown; state?: unknown; browser_download_url?: unknown }) =>
+        a?.name === name && typeof a.size === 'number' && a.size > 0 && a.state === 'uploaded' && a.browser_download_url === download)) {
+        matches.push({ version: v, url: r.html_url, asset: name });
+        break;
+      }
+    }
   }
   matches.sort((a, b) => compare(b.version, a.version));
-  if (!matches.length) return { kind: 'unavailable', reason: 'No matching Windows x64 package was found in the latest 30 releases.' };
+  if (!matches.length) return { kind: 'unavailable', reason: 'No matching Windows x64 portable ZIP was found in the latest 30 releases.' };
   const latest = matches[0]!;
   return { kind: compare(latest.version, installed) > 0 ? 'available' : 'current',
     version: displayVersion(latest.version), url: latest.url, asset: latest.asset };

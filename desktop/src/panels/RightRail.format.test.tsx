@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { newSidecar } from '@shared/sidecar';
 import { ALL_FEATURES } from '@shared/params';
 vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: () => ({}) }));
-vi.mock('../platform', () => ({ platform: () => ({ log: vi.fn(), sidecarSave: async () => '' }),
+vi.mock('../platform', () => ({ platform: () => ({ storeRead: async () => null, storeWrite: async () => {}, log: vi.fn(), sidecarSave: async () => '' }),
   baseName: (p: string) => p, dirName: (p: string) => p }));
 import { sessionStore, setParams } from '../state/session';
 import { settingsStore } from '../state/settings';

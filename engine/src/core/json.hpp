@@ -46,6 +46,19 @@ public:
     }
     const std::string& as_string() const { return str_; }
 
+    bool operator==(const Json& other) const {
+        if (type_ != other.type_) return false;
+        switch (type_) {
+            case Type::Null: return true;
+            case Type::Bool: return bool_ == other.bool_;
+            case Type::Number: return num_ == other.num_;
+            case Type::String: return str_ == other.str_;
+            case Type::Array: return arr_ == other.arr_;
+            case Type::Object: return obj_ == other.obj_;
+        }
+        return false;
+    }
+
     const std::vector<Json>& items() const { return arr_; }
     std::vector<Json>& items() { return arr_; }
     const std::map<std::string, Json>& fields() const { return obj_; }

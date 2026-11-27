@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RECIPES, editRecipe, decodeRecipes, hostFormat, resolveTarget, stem, stockToken } from './recipes';
+import { DEFAULT_RECIPES, editRecipe, decodeRecipes, estimateFileBytes, hostFormat, wireSize, resolveTarget, stem, stockToken } from './recipes';
 
 const ctx = { originalName: 'image_1', filmStock: 'Portra_400', printStock: 'Vision_2383', date: new Date(2026, 9, 6) };
 
@@ -56,4 +56,21 @@ it('restores a previously changed built-in without losing its custom settings', 
   const restored = decodeRecipes([{ ...DEFAULT_RECIPES[0], format: 'png', colorSpace: 'sRGB' }]);
   expect(restored.find((r) => r.id === 'jpeg-p3')).toEqual(DEFAULT_RECIPES[0]);
   expect(restored.some((r) => r.id !== 'jpeg-p3' && r.format === 'png' && r.colorSpace === 'sRGB')).toBe(true);
+});
+
+it('uses native DI sizing and includes the full 16-bit page and its capped RGB preview', () => {
+  const di = { ...DEFAULT_RECIPES.find(r => r.format === 'di')!, sizeMode: 'shortEdge' as const, longEdge: 320 };
+  expect(wireSize(di)).toEqual({ long_edge: 0 });
+  const [lo, hi] = estimateFileBytes(di, { width: 1200, height: 800 });
+  expect(lo).toBe(1200 * 800 * 9);
+  expect(8641344).toBeGreaterThanOrEqual(lo);
+  expect(8641344).toBeLessThanOrEqual(hi);
+  const large = { width: 6000, height: 4000 };
+  const bytes = 6000 * 4000 * 6 + 2048 * 1365 * 3;
+  expect(estimateFileBytes(di, large)[0]).toBe(bytes);
+  const compressed = estimateFileBytes({ ...di, tiffCompression: 'lzw' }, large);
+  const flat = estimateFileBytes({ ...di, tiffCompression: 'lzw' }, { width: 1200, height: 800 });
+  expect(flat[0]).toBeLessThan(35000); // measured on a constant ungrained chart
+  expect(compressed[0]).toBeLessThan(bytes);
+  expect(compressed[1]).toBeGreaterThan(bytes);
 });

@@ -1,0 +1,1503 @@
+{
+  "这款 Vulkan 数字暗房源自 Hanze Qiu 的 SpektraLab。胶片与印相的光谱模型由 Andrea Volpato 在 spektrafilm 中开发。": {
+    "en": "This Vulkan darkroom is derived from Hanze Qiu’s SpektraLab. Andrea Volpato developed its spectral film and print model in spektrafilm.",
+    "ja": "この Vulkan 暗室は Hanze Qiu の SpektraLab を基にしています。フィルムと印画紙の分光モデルは、Andrea Volpato が spektrafilm で開発しました。",
+    "zh-Hant": "這款 Vulkan 數位暗房源自 Hanze Qiu 的 SpektraLab。底片與印相的光譜模型由 Andrea Volpato 在 spektrafilm 中開發。"
+  },
+  "应用与原生引擎采用 GPL-3.0-or-later。spektrafilm 的材料配置及派生印相 LUT 采用 CC BY-SA 4.0。": {
+    "en": "The application and native engine use GPL-3.0-or-later. The spektrafilm profiles and derived print LUTs use CC BY-SA 4.0.",
+    "ja": "アプリとネイティブエンジンのライセンスは GPL-3.0-or-later です。spektrafilm のプロファイルと派生するプリント LUT のライセンスは CC BY-SA 4.0 です。",
+    "zh-Hant": "應用程式與原生引擎採用 GPL-3.0-or-later。spektrafilm 的感光材料設定檔及其衍生印相 LUT 採用 CC BY-SA 4.0。"
+  },
+  "材料": { "en": "Materials", "ja": "感材", "zh-Hant": "材料" },
+  "历史": { "en": "History", "ja": "履歴", "zh-Hant": "歷史" },
+  "蒙版": { "en": "Masks", "ja": "マスク", "zh-Hant": "遮色片" },
+  "成片裁剪": { "en": "Print crop", "ja": "プリントの切り抜き", "zh-Hant": "成片裁切" },
+  "在画布上取景": { "en": "Frame on canvas", "ja": "キャンバスで構図を調整", "zh-Hant": "在畫布上取景" },
+  "完成取景": { "en": "Finish framing", "ja": "構図を確定", "zh-Hant": "完成取景" },
+  "+分组": {
+    "en": "+ Group",
+    "ja": "+ グループ",
+    "zh-Hant": "+分組"
+  },
+  "+相册": {
+    "en": "+ Album",
+    "ja": "+ アルバム",
+    "zh-Hant": "+相冊"
+  },
+  "+项目": {
+    "en": "+ Project",
+    "ja": "+ プロジェクト",
+    "zh-Hant": "+項目"
+  },
+  "16 位 TIFF": {
+    "en": "16-bit TIFF",
+    "ja": "16 ビット TIFF",
+    "zh-Hant": "16 位 TIFF"
+  },
+  "A3 横向": {
+    "en": "A3 landscape",
+    "ja": "A3 横",
+    "zh-Hant": "A3 橫向"
+  },
+  "A4 横向": {
+    "en": "A4 landscape",
+    "ja": "A4 横",
+    "zh-Hant": "A4 橫向"
+  },
+  "A4 纵向": {
+    "en": "A4 portrait",
+    "ja": "A4 縦",
+    "zh-Hant": "A4 縱向"
+  },
+  "Capture One 导入方式": {
+    "en": "Capture One import mode",
+    "ja": "Capture One の読み込み方法",
+    "zh-Hant": "Capture One 導入方式"
+  },
+  "Capture One（只读）": {
+    "en": "Capture One (read only)",
+    "ja": "Capture One（読み取り専用）",
+    "zh-Hant": "Capture One（只讀）"
+  },
+  "Capture One：复制原件": {
+    "en": "Capture One: copy originals",
+    "ja": "Capture One：原本をコピー",
+    "zh-Hant": "Capture One：復制原件"
+  },
+  "Capture One：引用原件": {
+    "en": "Capture One: reference originals",
+    "ja": "Capture One：原本を参照",
+    "zh-Hant": "Capture One：引用原件"
+  },
+  "HDR 亮度直方图，横轴 -8 至 +4 EV": {
+    "en": "HDR luminance histogram, -8 to +4 EV",
+    "ja": "HDR 輝度ヒストグラム、-8～+4 EV",
+    "zh-Hant": "HDR 亮度直方圖，橫軸 -8 至 +4 EV"
+  },
+  "HDR 增益图": {
+    "en": "HDR gain map",
+    "ja": "HDR ゲインマップ",
+    "zh-Hant": "HDR 增益圖"
+  },
+  "HDR 峰值倍率": {
+    "en": "HDR peak multiplier",
+    "ja": "HDR ピーク倍率",
+    "zh-Hant": "HDR 峰值倍率"
+  },
+  "HEIC 文件大小无效": {
+    "en": "Invalid HEIC file size",
+    "ja": "HEIC ファイルサイズが無効です",
+    "zh-Hant": "HEIC 文件大小無效"
+  },
+  "LCP 支持直线镜头的径向畸变；内嵌读取支持 Sony ARW 径向参数。鱼眼、切向、色差与暗角不从未验证的配置推测；未选配置时沿用原有 Lensfun。匹配基于相机、镜头和 RAW/JPEG 类型。": {
+    "en": "LCP supports rectilinear radial distortion; embedded profiles support Sony ARW radial parameters. Unsupported fisheye, tangential, chromatic and vignette models are not inferred. Without a selected profile, the existing Lensfun path is used. Matching uses camera, lens and RAW/JPEG type.",
+    "ja": "LCP は直線投影の径方向歪曲、内蔵プロファイルは Sony ARW の径方向パラメーターに対応します。未検証の魚眼・接線方向・色収差・周辺減光は推測しません。未選択時は従来の Lensfun を使用します。カメラ、レンズ、RAW/JPEG 種別で照合します。",
+    "zh-Hant": "LCP 支持直線鏡頭的徑向畸變；內嵌讀取支持 Sony ARW 徑向參數。魚眼、切向、色差與暗角不從未驗證的配置推測；未選配置時沿用原有 Lensfun。匹配基于相機、鏡頭和 RAW/JPEG 類型。"
+  },
+  "RAW compatible16：没有可用的三通道相机到 ProPhoto 变换": {
+    "en": "RAW compatible16: no three-channel camera-to-ProPhoto transform",
+    "ja": "RAW compatible16：3 チャンネルのカメラ→ProPhoto 変換がありません",
+    "zh-Hant": "RAW compatible16：沒有可用的三通道相機到 ProPhoto 變換"
+  },
+  "RAW 缩略图：没有可用的嵌入式预览": {
+    "en": "RAW thumbnail: no embedded preview available",
+    "ja": "RAW サムネイル：埋め込みプレビューがありません",
+    "zh-Hant": "RAW 縮略圖：沒有可用的嵌入式預覽"
+  },
+  "RAW 缩略图：解码失败": {
+    "en": "RAW thumbnail: decode failed",
+    "ja": "RAW サムネイル：デコードに失敗しました",
+    "zh-Hant": "RAW 縮略圖：解碼失敗"
+  },
+  "TIFF 文件过大": {
+    "en": "TIFF file is too large",
+    "ja": "TIFF ファイルが大きすぎます",
+    "zh-Hant": "TIFF 文件過大"
+  },
+  "{{n0}} · 变体 {{n1}}": {
+    "en": "{{n0}} · Variant {{n1}}",
+    "ja": "{{n0}} · バリアント {{n1}}",
+    "zh-Hant": "{{n0}} · 變體 {{n1}}"
+  },
+  "{{n0}} 张照片": {
+    "en": "{{n0}} photos",
+    "ja": "{{n0}} 枚",
+    "zh-Hant": "{{n0}} 張照片"
+  },
+  "{{n0}} 星及以上": {
+    "en": "{{n0}} stars and above",
+    "ja": "{{n0}} つ星以上",
+    "zh-Hant": "{{n0}} 星及以上"
+  },
+  "· 成片峰值": {
+    "en": "· Image peak",
+    "ja": "· 画像のピーク",
+    "zh-Hant": "· 成片峰值"
+  },
+  "× SDR 白": {
+    "en": "× SDR white",
+    "ja": "× SDR 白",
+    "zh-Hant": "× SDR 白"
+  },
+  "−8 EV　　SDR 白（0 EV）　+4 EV": {
+    "en": "−8 EV     SDR white (0 EV)     +4 EV",
+    "ja": "−8 EV　　SDR 白（0 EV）　+4 EV",
+    "zh-Hant": "−8 EV　　SDR 白（0 EV）　+4 EV"
+  },
+  "★ 收藏照片": {
+    "en": "★ Favorite photos",
+    "ja": "★ お気に入りの写真",
+    "zh-Hant": "★ 收藏照片"
+  },
+  "上一页": {
+    "en": "Previous page",
+    "ja": "前のページ",
+    "zh-Hant": "上一頁"
+  },
+  "上层曝光": {
+    "en": "Top exposure",
+    "ja": "上の露光",
+    "zh-Hant": "上層曝光"
+  },
+  "上层比例": {
+    "en": "Top exposure share",
+    "ja": "上の露光の比率",
+    "zh-Hant": "上層比例"
+  },
+  "下一页": {
+    "en": "Next page",
+    "ja": "次のページ",
+    "zh-Hant": "下一頁"
+  },
+  "不完整历史快照": {
+    "en": "Incomplete history snapshot",
+    "ja": "履歴スナップショットが不完全です",
+    "zh-Hant": "不完整歷史快照"
+  },
+  "不支持的 HEIC 传递函数；HDR PQ/HLG 输入尚未针对此 SDR 工作流校准": {
+    "en": "Unsupported HEIC transfer function; HDR PQ/HLG input is not calibrated for this SDR workflow",
+    "ja": "未対応の HEIC 伝達関数です。HDR PQ/HLG 入力はこの SDR ワークフローで未校正です",
+    "zh-Hant": "不支持的 HEIC 傳遞函數；HDR PQ/HLG 輸入尚未針對此 SDR 工作流校準"
+  },
+  "不支持的图库格式": {
+    "en": "Unsupported library format",
+    "ja": "未対応のライブラリー形式",
+    "zh-Hant": "不支持的圖庫格式"
+  },
+  "两张照片各自解码、测光，在胶片前以线性光相加；调色与印放作用于合成成片。": {
+    "en": "Each photo is decoded and metered independently, then added in linear light before the film. Grading and printing apply to the composite.",
+    "ja": "各写真を個別にデコード・測光し、フィルム前で線形光として加算します。色調整とプリントは合成結果に適用します。",
+    "zh-Hant": "兩張照片各自解碼、測光，在膠片前以線性光相加；調色與印放作用于合成成片。"
+  },
+  "个文件": {
+    "en": "files",
+    "ja": "ファイル",
+    "zh-Hant": "個文件"
+  },
+  "主体": {
+    "en": "Subject",
+    "ja": "被写体",
+    "zh-Hant": "主體"
+  },
+  "主体（识别出的物体）": {
+    "en": "Subject (detected objects)",
+    "ja": "被写体（検出した物体）",
+    "zh-Hant": "主體（識別出的物體）"
+  },
+  "主显示器当前为 SDR": {
+    "en": "Primary display is currently SDR",
+    "ja": "メインディスプレイは現在 SDR です",
+    "zh-Hant": "主顯示器當前為 SDR"
+  },
+  "交换两次曝光": {
+    "en": "Swap exposures",
+    "ja": "露光を入れ替え",
+    "zh-Hant": "交換兩次曝光"
+  },
+  "人物": {
+    "en": "Person",
+    "ja": "人物",
+    "zh-Hant": "人物"
+  },
+  "人物 {{n0}}": {
+    "en": "Person {{n0}}",
+    "ja": "人物 {{n0}}",
+    "zh-Hant": "人物 {{n0}}"
+  },
+  "以逗号分隔": {
+    "en": "Separate with commas",
+    "ja": "カンマで区切る",
+    "zh-Hant": "以逗號分隔"
+  },
+  "使用此畸变配置": {
+    "en": "Use this distortion profile",
+    "ja": "この歪曲プロファイルを使用",
+    "zh-Hant": "使用此畸變配置"
+  },
+  "保存关键词": {
+    "en": "Save keywords",
+    "ja": "キーワードを保存",
+    "zh-Hant": "保存關鍵詞"
+  },
+  "停止读取": {
+    "en": "Stop reading",
+    "ja": "読み込みを停止",
+    "zh-Hant": "停止讀取"
+  },
+  "先在图库选择要摆放的照片。": {
+    "en": "Select photos in the library first.",
+    "ja": "先にライブラリーで写真を選択してください。",
+    "zh-Hant": "先在圖庫選擇要擺放的照片。"
+  },
+  "全不选": {
+    "en": "Select none",
+    "ja": "すべて選択解除",
+    "zh-Hant": "全不選"
+  },
+  "全选": {
+    "en": "Select All",
+    "ja": "すべてを選択",
+    "zh-Hant": "全選"
+  },
+  "全选结果": {
+    "en": "Select all results",
+    "ja": "検索結果をすべて選択",
+    "zh-Hant": "全選結果"
+  },
+  "全部人物": {
+    "en": "All People",
+    "ja": "すべての人物",
+    "zh-Hant": "全部人物"
+  },
+  "全部照片 ·": {
+    "en": "All photos ·",
+    "ja": "すべての写真 ·",
+    "zh-Hant": "全部照片 ·"
+  },
+  "关联文件夹": {
+    "en": "Link a folder",
+    "ja": "フォルダを連携",
+    "zh-Hant": "連結檔案夾"
+  },
+  "关联文件夹（只引用原件）": {
+    "en": "Link folder (reference originals)",
+    "ja": "フォルダーをリンク（原本を参照）",
+    "zh-Hant": "關聯文件夾（只引用原件）"
+  },
+  "关键词": {
+    "en": "Keywords",
+    "ja": "キーワード",
+    "zh-Hant": "關鍵詞"
+  },
+  "关闭": {
+    "en": "Close",
+    "ja": "閉じる",
+    "zh-Hant": "關閉"
+  },
+  "准备成片预览…": {
+    "en": "Preparing print preview…",
+    "ja": "成片プレビューを準備中…",
+    "zh-Hant": "準備成片預覽…"
+  },
+  "分类存储": {
+    "en": "Storage by category",
+    "ja": "種類別ストレージ",
+    "zh-Hant": "分類存儲"
+  },
+  "创建": {
+    "en": "Create",
+    "ja": "作成",
+    "zh-Hant": "建立"
+  },
+  "创建或打开图库以管理照片、变体、收藏及观片台。照片可按原位置引用，或在导入时复制到图库。": {
+    "en": "Create or open a library to manage photos, variants, favorites and light tables. Originals can be referenced in place or copied during import.",
+    "ja": "ライブラリーを作成・開いて、写真、バリアント、お気に入り、ライトテーブルを管理します。原本は元の場所を参照するか、読み込み時にコピーできます。",
+    "zh-Hant": "創建或打開圖庫以管理照片、變體、收藏及觀片臺。照片可按原位置引用，或在導入時復制到圖庫。"
+  },
+  "创建独立变体": {
+    "en": "Create independent variant",
+    "ja": "独立したバリアントを作成",
+    "zh-Hant": "創建獨立變體"
+  },
+  "创建蒙版": {
+    "en": "Create mask",
+    "ja": "マスクを作成",
+    "zh-Hant": "創建蒙版"
+  },
+  "刷新统计": {
+    "en": "Refresh statistics",
+    "ja": "統計を更新",
+    "zh-Hant": "刷新統計"
+  },
+  "加入图库所选": {
+    "en": "Add library selection",
+    "ja": "ライブラリーの選択を追加",
+    "zh-Hant": "加入圖庫所選"
+  },
+  "匹配当前镜头": {
+    "en": "Match current lens",
+    "ja": "現在のレンズに照合",
+    "zh-Hant": "匹配當前鏡頭"
+  },
+  "升序 ↑": {
+    "en": "Ascending ↑",
+    "ja": "昇順 ↑",
+    "zh-Hant": "升序 ↑"
+  },
+  "半格设置": {
+    "en": "Source composition settings",
+    "ja": "ソース合成の設定",
+    "zh-Hant": "半格設置"
+  },
+  "单张观片台最多 200 张照片": {
+    "en": "A light table supports at most 200 photos",
+    "ja": "ライトテーブルは最大 200 枚に対応します",
+    "zh-Hant": "單張觀片臺最多 200 張照片"
+  },
+  "历史参数损坏": {
+    "en": "Damaged history parameters",
+    "ja": "履歴のパラメーターが破損しています",
+    "zh-Hant": "歷史參數損壞"
+  },
+  "历史快照超过 32 MB，未覆盖已保存历史。": {
+    "en": "History exceeds 32 MB; saved history was not overwritten.",
+    "ja": "履歴が 32 MB を超えています。保存済みの履歴は上書きしていません。",
+    "zh-Hant": "歷史快照超過 32 MB，未覆蓋已保存歷史。"
+  },
+  "历史数组损坏": {
+    "en": "Damaged history array",
+    "ja": "履歴配列が破損しています",
+    "zh-Hant": "歷史數組損壞"
+  },
+  "历史文件损坏或版本不兼容，已保留原文件。": {
+    "en": "History is damaged or from an unsupported version; the original file is preserved.",
+    "ja": "履歴が破損しているか未対応のバージョンです。元のファイルを保持しました。",
+    "zh-Hant": "歷史文件損壞或版本不兼容，已保留原文件。"
+  },
+  "历史设置损坏": {
+    "en": "Damaged history settings",
+    "ja": "履歴設定が破損しています",
+    "zh-Hant": "歷史設置損壞"
+  },
+  "原件离线": {
+    "en": "Original offline",
+    "ja": "原本がオフライン",
+    "zh-Hant": "原件離線"
+  },
+  "原照解码 / 白平衡": {
+    "en": "Source decode / white balance",
+    "ja": "原本デコード / ホワイトバランス",
+    "zh-Hant": "原照解碼 / 白平衡"
+  },
+  "原生窗口显示当前成片快照；主画布保持 SDR。滚轮缩放、拖动平移，F 适应、1 原尺寸、空格对比 SDR。峰值与跟随选项会作为本机默认值保存。": {
+    "en": "The native window shows a snapshot of the current print; the main canvas stays SDR. Wheel to zoom, drag to pan, F to fit, 1 for actual size, Space for SDR comparison. Peak and display-follow settings are saved locally.",
+    "ja": "ネイティブウィンドウに現在の成片のスナップショットを表示します。主画面は SDR のままです。ホイールで拡大、ドラッグで移動、F で全体、1 で等倍、スペースで SDR 比較。ピークと画面追従の設定はローカルに保存されます。",
+    "zh-Hant": "原生窗口顯示當前成片快照；主畫布保持 SDR。滾輪縮放、拖動平移，F 適應、1 原尺寸、空格對比 SDR。峰值與跟隨選項會作為本機默認值保存。"
+  },
+  "双重曝光": {
+    "en": "Double exposure",
+    "ja": "多重露光",
+    "zh-Hant": "雙重曝光"
+  },
+  "取景 / 透视 / 裁剪": {
+    "en": "Framing / perspective / crop",
+    "ja": "取景 / パース / クロップ",
+    "zh-Hant": "取景 / 透視 / 裁剪"
+  },
+  "取消": {
+    "en": "Cancel",
+    "ja": "キャンセル",
+    "zh-Hant": "取消"
+  },
+  "取消收藏": {
+    "en": "Unfavourite",
+    "ja": "お気に入りから外す",
+    "zh-Hant": "取消喜好項目"
+  },
+  "取消集合收藏": {
+    "en": "Unfavorite collection",
+    "ja": "コレクションのお気に入りを解除",
+    "zh-Hant": "取消集合收藏"
+  },
+  "变体共用原件，编辑与历史独立。": {
+    "en": "Variants share the original but keep independent edits and history.",
+    "ja": "バリアントは原本を共有し、編集と履歴は独立して保持します。",
+    "zh-Hant": "變體共用原件，編輯與歷史獨立。"
+  },
+  "合成胶片": {
+    "en": "Composite film",
+    "ja": "合成フィルム",
+    "zh-Hant": "合成膠片"
+  },
+  "同步来源": {
+    "en": "Sync source",
+    "ja": "ソースを同期",
+    "zh-Hant": "同步來源"
+  },
+  "名称": {
+    "en": "Name",
+    "ja": "名前",
+    "zh-Hant": "名稱"
+  },
+  "名称、关键词、相机或镜头": {
+    "en": "Name, keyword, camera or lens",
+    "ja": "名前、キーワード、カメラ、レンズ",
+    "zh-Hant": "名稱、關鍵詞、相機或鏡頭"
+  },
+  "名称中包含 Windows 不支持的字符": {
+    "en": "Name contains characters unsupported by Windows",
+    "ja": "名前に Windows で使用できない文字が含まれています",
+    "zh-Hant": "名稱中包含 Windows 不支持的字符"
+  },
+  "吸取中性灰需要 RAW 文件": {
+    "en": "Neutral picking requires a RAW file",
+    "ja": "無彩色点の選択には RAW ファイルが必要です",
+    "zh-Hant": "吸取中性灰需要 RAW 文件"
+  },
+  "回拉不足，场景极值仍在宽容度边界之外。": {
+    "en": "Pull back further: this extreme is still past the latitude edge.",
+    "ja": "圧縮量が足りません。シーンの端がラチチュード範囲外です。",
+    "zh-Hant": "回拉不足，場景極值仍在寬容度邊界之外。"
+  },
+  "回拉再多一些，否则过渡会过于生硬。": {
+    "en": "Pull back a little more: the transition would turn too sharply.",
+    "ja": "移行が急すぎるため、圧縮量を少し増やしてください。",
+    "zh-Hant": "回拉再多一些，否則過渡會過于生硬。"
+  },
+  "回拉过多，已超出曲线可达的范围。": {
+    "en": "Pull back less: this is beyond the curve’s reach.",
+    "ja": "圧縮量がカーブの到達範囲を超えています。減らしてください。",
+    "zh-Hant": "回拉過多，已超出曲線可達的范圍。"
+  },
+  "回拉过多，已超出阴影可提升的上限。": {
+    "en": "Pull back less: this exceeds the shadow lift limit.",
+    "ja": "シャドウの持ち上げ上限を超えています。圧縮量を減らしてください。",
+    "zh-Hant": "回拉過多，已超出陰影可提升的上限。"
+  },
+  "回拉需大于 {{n0}} 档，才能将场景极值拉回宽容度之内。": {
+    "en": "Pull back more than {{n0}} stops to bring this extreme inside the latitude.",
+    "ja": "ラチチュード内に収めるには {{n0}} 段より大きい圧縮量が必要です。",
+    "zh-Hant": "回拉需大于 {{n0}} 檔，才能將場景極值拉回寬容度之內。"
+  },
+  "图像太小，无法进行镜头校正": {
+    "en": "Image is too small for lens correction",
+    "ja": "画像が小さすぎてレンズ補正できません",
+    "zh-Hant": "圖像太小，無法進行鏡頭校正"
+  },
+  "图库": {
+    "en": "Library",
+    "ja": "ライブラリ",
+    "zh-Hant": "圖庫"
+  },
+  "图库名称": {
+    "en": "Library name",
+    "ja": "ライブラリー名",
+    "zh-Hant": "圖庫名稱"
+  },
+  "图库集合": {
+    "en": "Library collections",
+    "ja": "ライブラリーのコレクション",
+    "zh-Hant": "圖庫集合"
+  },
+  "在图库选择照片，再新建一个观片台版式。": {
+    "en": "Select photos in the library, then create a light-table layout.",
+    "ja": "ライブラリーで写真を選択し、ライトテーブルのレイアウトを作成してください。",
+    "zh-Hant": "在圖庫選擇照片，再新建一個觀片臺版式。"
+  },
+  "在胶片前叠加两张照片的线性光": {
+    "en": "Add two photos in linear light before the film",
+    "ja": "フィルム前で 2 枚の写真の線形光を加算",
+    "zh-Hant": "在膠片前疊加兩張照片的線性光"
+  },
+  "场景定位": {
+    "en": "Scene Placement",
+    "ja": "シーン配置",
+    "zh-Hant": "場景定位"
+  },
+  "处理中…": {
+    "en": "Working…",
+    "ja": "処理中…",
+    "zh-Hant": "處理中…"
+  },
+  "复制到图库": {
+    "en": "Copy into library",
+    "ja": "ライブラリーにコピー",
+    "zh-Hant": "復制到圖庫"
+  },
+  "定位原件": {
+    "en": "Locate original",
+    "ja": "原本の場所を表示",
+    "zh-Hant": "定位原件"
+  },
+  "宽": {
+    "en": "Width",
+    "ja": "幅",
+    "zh-Hant": "寬"
+  },
+  "导入 LCP 镜头配置": {
+    "en": "Import LCP lens profiles",
+    "ja": "LCP レンズプロファイルを読み込む",
+    "zh-Hant": "導入 LCP 鏡頭配置"
+  },
+  "导入 LCP…": {
+    "en": "Import LCP…",
+    "ja": "LCP を読み込む…",
+    "zh-Hant": "導入 LCP…"
+  },
+  "导入完成；跳过 {{n0}} 个不支持或损坏的文件。{{n1}}": {
+    "en": "Import complete; skipped {{n0}} unsupported or damaged files. {{n1}}",
+    "ja": "読み込み完了。未対応または破損した {{n0}} ファイルをスキップしました。{{n1}}",
+    "zh-Hant": "導入完成；跳過 {{n0}} 個不支持或損壞的文件。{{n1}}"
+  },
+  "导入当前列表": {
+    "en": "Import current list",
+    "ja": "現在の一覧を読み込む",
+    "zh-Hant": "導入當前列表"
+  },
+  "导入文件夹": {
+    "en": "Import folder",
+    "ja": "フォルダーを読み込む",
+    "zh-Hant": "導入文件夾"
+  },
+  "导入文件夹…": {
+    "en": "Import folder…",
+    "ja": "フォルダーを読み込む…",
+    "zh-Hant": "導入文件夾…"
+  },
+  "导入方式": {
+    "en": "Import mode",
+    "ja": "読み込み方法",
+    "zh-Hant": "導入方式"
+  },
+  "导入照片": {
+    "en": "Import photos",
+    "ja": "写真を読み込む",
+    "zh-Hant": "導入照片"
+  },
+  "导入顺序": {
+    "en": "Import order",
+    "ja": "読み込み順",
+    "zh-Hant": "導入順序"
+  },
+  "导出海报 / 接触印样": {
+    "en": "Export poster / contact sheet",
+    "ja": "ポスター / コンタクトシートを書き出す",
+    "zh-Hant": "導出海報 / 接觸印樣"
+  },
+  "导出观片台 / 接触印样": {
+    "en": "Export light table / contact sheet",
+    "ja": "ライトテーブル / コンタクトシートを書き出す",
+    "zh-Hant": "導出觀片臺 / 接觸印樣"
+  },
+  "将所选加入此相册": {
+    "en": "Add selection to this album",
+    "ja": "選択をこのアルバムに追加",
+    "zh-Hant": "將所選加入此相冊"
+  },
+  "尚未开始就已取消": {
+    "en": "Cancelled before starting",
+    "ja": "開始前にキャンセルされました",
+    "zh-Hant": "尚未開始就已取消"
+  },
+  "嵌入式缩略图需要 RAW 文件": {
+    "en": "Embedded thumbnails require RAW files",
+    "ja": "埋め込みサムネイルには RAW ファイルが必要です",
+    "zh-Hant": "嵌入式縮略圖需要 RAW 文件"
+  },
+  "工作副本和原片只统计，不提供自动删除。显示缓存限额与清理见上方设置。": {
+    "en": "Working copies and originals are counted only; automatic deletion is not provided. Display cache limits and cleanup are configured above.",
+    "ja": "作業コピーと原本は集計のみで、自動削除しません。表示キャッシュの上限と消去は上の設定で行います。",
+    "zh-Hant": "工作副本和原片只統計，不提供自動刪除。顯示緩存限額與清理見上方設置。"
+  },
+  "已导入 {{n0}} 个配置变体。仅保存参数，不复制 Adobe XML。": {
+    "en": "Imported {{n0}} profile variants. Only parameters are stored; Adobe XML is not copied.",
+    "ja": "{{n0}} 個のプロファイルを読み込みました。パラメーターのみ保存し、Adobe XML はコピーしません。",
+    "zh-Hant": "已導入 {{n0}} 個配置變體。僅保存參數，不復制 Adobe XML。"
+  },
+  "已导入的相同来源会跳过；已有文件不会被覆盖。": {
+    "en": "Previously imported sources are skipped; existing files are not overwritten.",
+    "ja": "読み込み済みのソースはスキップし、既存ファイルは上書きしません。",
+    "zh-Hant": "已導入的相同來源會跳過；已有文件不會被覆蓋。"
+  },
+  "已导出 {{n0}} × {{n1}} 像素": {
+    "en": "Exported {{n0}} × {{n1}} pixels",
+    "ja": "{{n0}} × {{n1}} ピクセルを書き出しました",
+    "zh-Hant": "已導出 {{n0}} × {{n1}} 像素"
+  },
+  "应用选定配置": {
+    "en": "Apply selected profile",
+    "ja": "選択したプロファイルを適用",
+    "zh-Hant": "應用選定配置"
+  },
+  "底层曝光": {
+    "en": "Bottom exposure",
+    "ja": "下の露光",
+    "zh-Hant": "底層曝光"
+  },
+  "开始导入": {
+    "en": "Start import",
+    "ja": "読み込みを開始",
+    "zh-Hant": "開始導入"
+  },
+  "引擎未能启动：": {
+    "en": "Engine failed to start: ",
+    "ja": "エンジンを起動できません：",
+    "zh-Hant": "引擎未能啟動："
+  },
+  "引用原位置": {
+    "en": "Reference original location",
+    "ja": "元の場所を参照",
+    "zh-Hant": "引用原位置"
+  },
+  "张": {
+    "en": "photos",
+    "ja": "枚",
+    "zh-Hant": "張"
+  },
+  "张 · 已选": {
+    "en": "photos · selected",
+    "ja": "枚 · 選択",
+    "zh-Hant": "張 · 已選"
+  },
+  "影调蒙版": {
+    "en": "Tone Mask",
+    "ja": "トーンマスク",
+    "zh-Hant": "影調蒙版"
+  },
+  "成片调色": {
+    "en": "Finished-image grade",
+    "ja": "成片の色調整",
+    "zh-Hant": "成片調色"
+  },
+  "截止日期": {
+    "en": "End date",
+    "ja": "終了日",
+    "zh-Hant": "截止日期"
+  },
+  "所有相机": {
+    "en": "All cameras",
+    "ja": "すべてのカメラ",
+    "zh-Hant": "所有相機"
+  },
+  "所有类型": {
+    "en": "All types",
+    "ja": "すべての種類",
+    "zh-Hant": "所有類型"
+  },
+  "所有色标": {
+    "en": "All color labels",
+    "ja": "すべてのカラーラベル",
+    "zh-Hant": "所有色標"
+  },
+  "所有评级": {
+    "en": "All ratings",
+    "ja": "すべての評価",
+    "zh-Hant": "所有評級"
+  },
+  "所有镜头": {
+    "en": "All lenses",
+    "ja": "すべてのレンズ",
+    "zh-Hant": "所有鏡頭"
+  },
+  "打开 .spkcatalog / .spksession 文件夹": {
+    "en": "Open .spkcatalog / .spksession folder",
+    "ja": ".spkcatalog / .spksession フォルダーを開く",
+    "zh-Hant": "打開 .spkcatalog / .spksession 文件夾"
+  },
+  "打开 / 刷新 HDR 查看器": {
+    "en": "Open / refresh HDR viewer",
+    "ja": "HDR ビューアーを開く / 更新",
+    "zh-Hant": "打開 / 刷新 HDR 查看器"
+  },
+  "打开图库": {
+    "en": "Open library",
+    "ja": "ライブラリーを開く",
+    "zh-Hant": "打開圖庫"
+  },
+  "打开编辑": {
+    "en": "Open editor",
+    "ja": "エディターで開く",
+    "zh-Hant": "打開編輯"
+  },
+  "找不到文件：": {
+    "en": "File not found: ",
+    "ja": "ファイルが見つかりません：",
+    "zh-Hant": "找不到文件："
+  },
+  "拍摄日期": {
+    "en": "Date Taken",
+    "ja": "撮影日",
+    "zh-Hant": "拍攝日期"
+  },
+  "拖动照片移动；下方数值以毫米计。": {
+    "en": "Drag photos to move them; values below are in millimetres.",
+    "ja": "ドラッグで写真を移動します。下の数値はミリメートルです。",
+    "zh-Hant": "拖動照片移動；下方數值以毫米計。"
+  },
+  "按文件内容查重（读取完整文件）": {
+    "en": "Deduplicate by content (reads entire files)",
+    "ja": "内容で重複を検出（ファイル全体を読み取ります）",
+    "zh-Hant": "按文件內容查重（讀取完整文件）"
+  },
+  "按相机或镜头筛选": {
+    "en": "Filter by camera or lens",
+    "ja": "カメラまたはレンズで絞り込み",
+    "zh-Hant": "按相機或鏡頭篩選"
+  },
+  "排序": {
+    "en": "Sort",
+    "ja": "並べ替え",
+    "zh-Hant": "排序"
+  },
+  "搜索照片": {
+    "en": "Search photos",
+    "ja": "写真を検索",
+    "zh-Hant": "搜索照片"
+  },
+  "操作已取消": {
+    "en": "Operation cancelled",
+    "ja": "操作がキャンセルされました",
+    "zh-Hant": "操作已取消"
+  },
+  "收藏所选": {
+    "en": "Favorite selection",
+    "ja": "選択をお気に入りに追加",
+    "zh-Hant": "收藏所選"
+  },
+  "收藏此集合": {
+    "en": "Favorite this collection",
+    "ja": "このコレクションをお気に入りに追加",
+    "zh-Hant": "收藏此集合"
+  },
+  "放大镜": {
+    "en": "Loupe",
+    "ja": "拡大鏡",
+    "zh-Hant": "放大鏡"
+  },
+  "散布": {
+    "en": "Scatter",
+    "ja": "散らす",
+    "zh-Hant": "散布"
+  },
+  "数字中间片": {
+    "en": "Digital Intermediate",
+    "ja": "デジタルインターミディエイト",
+    "zh-Hant": "數位中間片"
+  },
+  "整理为接触印样": {
+    "en": "Arrange as contact sheet",
+    "ja": "コンタクトシートに整列",
+    "zh-Hant": "整理為接觸印樣"
+  },
+  "新建会话": {
+    "en": "New session",
+    "ja": "新規セッション",
+    "zh-Hant": "新建會話"
+  },
+  "新建版式": {
+    "en": "New layout",
+    "ja": "新規レイアウト",
+    "zh-Hant": "新建版式"
+  },
+  "新建目录": {
+    "en": "New catalog",
+    "ja": "新規カタログ",
+    "zh-Hant": "新建目錄"
+  },
+  "无效历史引用": {
+    "en": "Invalid history reference",
+    "ja": "履歴参照が無効です",
+    "zh-Hant": "無效歷史引用"
+  },
+  "无效历史快照": {
+    "en": "Invalid history snapshot",
+    "ja": "履歴スナップショットが無効です",
+    "zh-Hant": "無效歷史快照"
+  },
+  "无法加载内置的镜头数据库": {
+    "en": "Cannot load bundled lens database",
+    "ja": "内蔵レンズデータベースを読み込めません",
+    "zh-Hant": "無法加載內置的鏡頭數據庫"
+  },
+  "无法识别的文件类型：": {
+    "en": "Unrecognised file type: ",
+    "ja": "不明なファイル形式：",
+    "zh-Hant": "無法識別的文件類型："
+  },
+  "无法读取半格拼接文件：": {
+    "en": "Cannot read half-frame source file: ",
+    "ja": "ハーフ判ソースを読み込めません：",
+    "zh-Hant": "無法讀取半格拼接文件："
+  },
+  "无色标": {
+    "en": "No color label",
+    "ja": "カラーラベルなし",
+    "zh-Hant": "無色標"
+  },
+  "日期背": {
+    "en": "Date Back",
+    "ja": "デートバック",
+    "zh-Hant": "日期背"
+  },
+  "星": {
+    "en": "stars",
+    "ja": "星",
+    "zh-Hant": "星"
+  },
+  "显示检查": {
+    "en": "Display checks",
+    "ja": "表示の確認",
+    "zh-Hant": "顯示檢查"
+  },
+  "更新 ·": {
+    "en": "Update ·",
+    "ja": "更新 ·",
+    "zh-Hant": "更新 ·"
+  },
+  "最低评级": {
+    "en": "Minimum rating",
+    "ja": "最低評価",
+    "zh-Hant": "最低評級"
+  },
+  "最近图库": {
+    "en": "Recent libraries",
+    "ja": "最近のライブラリー",
+    "zh-Hant": "最近圖庫"
+  },
+  "最近图库…": {
+    "en": "Recent libraries…",
+    "ja": "最近のライブラリー…",
+    "zh-Hant": "最近圖庫…"
+  },
+  "最近导入": {
+    "en": "Recent Imports",
+    "ja": "最近の読み込み",
+    "zh-Hant": "最近匯入"
+  },
+  "未知镜头库版本，已保护原文件": {
+    "en": "Unknown lens library version; the original file is protected",
+    "ja": "未知のレンズライブラリー形式です。元のファイルを保護しました",
+    "zh-Hant": "未知鏡頭庫版本，已保護原文件"
+  },
+  "未识别到主体；可使用手工蒙版。": {
+    "en": "No subject detected; use a manual mask.",
+    "ja": "被写体を検出できません。手動マスクを使用してください。",
+    "zh-Hant": "未識別到主體；可使用手工蒙版。"
+  },
+  "未识别到人物；可使用手工蒙版。": {
+    "en": "No person detected; use a manual mask.",
+    "ja": "人物を検出できません。手動マスクを使用してください。",
+    "zh-Hant": "未識別到人物；可使用手工蒙版。"
+  },
+  "未配置镜头数据库": {
+    "en": "Lens database is not configured",
+    "ja": "レンズデータベースが設定されていません",
+    "zh-Hant": "未配置鏡頭數據庫"
+  },
+  "本机分类统计在桌面应用中提供。": {
+    "en": "Storage statistics are available in the desktop app.",
+    "ja": "ストレージ統計はデスクトップアプリで利用できます。",
+    "zh-Hant": "本機分類統計在桌面應用中提供。"
+  },
+  "本机模型识别人、动物和常见物体。结果可用画笔增减，随照片设置保存；不会上传照片。": {
+    "en": "A local model detects people, animals and common objects. Refine the result with brushes and save it with the photo settings. Photos are never uploaded.",
+    "ja": "ローカルモデルで人・動物・一般的な物体を検出します。ブラシで修正でき、写真設定と一緒に保存します。写真はアップロードしません。",
+    "zh-Hant": "本機模型識別人、動物和常見物體。結果可用畫筆增減，隨照片設置保存；不會上傳照片。"
+  },
+  "本段起点": {
+    "en": "Start of this segment",
+    "ja": "この区間の開始",
+    "zh-Hant": "本段起點"
+  },
+  "来源文件夹": {
+    "en": "Source folder",
+    "ja": "ソースフォルダー",
+    "zh-Hant": "來源文件夾"
+  },
+  "横向": {
+    "en": "Landscape",
+    "ja": "横長",
+    "zh-Hant": "橫向"
+  },
+  "橙": {
+    "en": "Orange",
+    "ja": "橙",
+    "zh-Hant": "橙"
+  },
+  "正在从完整成片生成版面…": {
+    "en": "Composing the layout from full prints…",
+    "ja": "フル解像度の成片からレイアウトを生成中…",
+    "zh-Hant": "正在從完整成片生成版面…"
+  },
+  "正在本机识别…": {
+    "en": "Detecting locally…",
+    "ja": "ローカルで検出中…",
+    "zh-Hant": "正在本機識別…"
+  },
+  "正在生成 HDR…": {
+    "en": "Generating HDR…",
+    "ja": "HDR を生成中…",
+    "zh-Hant": "正在生成 HDR…"
+  },
+  "正在统计…": {
+    "en": "Counting…",
+    "ja": "集計中…",
+    "zh-Hant": "正在統計…"
+  },
+  "此场景置位无法拟合到当前照片。": {
+    "en": "The placement could not be fitted to this frame.",
+    "ja": "この写真にシーン配置を適合できません。",
+    "zh-Hant": "此場景置位無法擬合到當前照片。"
+  },
+  "没有可显示的照片": {
+    "en": "No photo to display",
+    "ja": "表示できる写真がありません",
+    "zh-Hant": "沒有可顯示的照片"
+  },
+  "没有唯一匹配到相机配置文件": {
+    "en": "Camera profile was not matched uniquely",
+    "ja": "カメラプロファイルを一意に照合できません",
+    "zh-Hant": "沒有唯一匹配到相機配置文件"
+  },
+  "没有唯一匹配到镜头配置文件": {
+    "en": "Lens profile was not matched uniquely",
+    "ja": "レンズプロファイルを一意に照合できません",
+    "zh-Hant": "沒有唯一匹配到鏡頭配置文件"
+  },
+  "没有打开的图库": {
+    "en": "No library is open",
+    "ja": "ライブラリーが開いていません",
+    "zh-Hant": "沒有打開的圖庫"
+  },
+  "洋红": {
+    "en": "Magenta",
+    "ja": "マゼンタ",
+    "zh-Hant": "洋紅"
+  },
+  "清理": {
+    "en": "Clean up",
+    "ja": "消去",
+    "zh-Hant": "清理"
+  },
+  "清理外部目录读取留下的临时副本？原数据库保持不变。": {
+    "en": "Remove temporary copies made when reading external catalogs? Original databases stay unchanged.",
+    "ja": "外部カタログの読み込み用一時コピーを消去しますか？ 元のデータベースは変更しません。",
+    "zh-Hant": "清理外部目錄讀取留下的臨時副本？原數據庫保持不變。"
+  },
+  "清理应用存储": {
+    "en": "Clean application storage",
+    "ja": "アプリのストレージを消去",
+    "zh-Hant": "清理應用存儲"
+  },
+  "清空所有照片的持久历史？当前调色、原片和导出会保留，历史步骤无法恢复。": {
+    "en": "Clear persistent history for all photos? Current edits, originals and exports stay; history steps cannot be recovered.",
+    "ja": "全写真の保存済み履歴を消去しますか？ 現在の編集・原本・書き出しは残りますが、履歴は復元できません。",
+    "zh-Hant": "清空所有照片的持久歷史？當前調色、原片和導出會保留，歷史步驟無法恢復。"
+  },
+  "清除选择": {
+    "en": "Clear selection",
+    "ja": "選択を解除",
+    "zh-Hant": "清除選擇"
+  },
+  "照片{{n0}}": {
+    "en": "Photo {{n0}}",
+    "ja": "写真 {{n0}}",
+    "zh-Hant": "照片{{n0}}"
+  },
+  "照片布局 · mm": {
+    "en": "Photo layout · mm",
+    "ja": "写真レイアウト · mm",
+    "zh-Hant": "照片布局 · mm"
+  },
+  "照片无法准备": {
+    "en": "Photo cannot be prepared",
+    "ja": "写真を準備できません",
+    "zh-Hant": "照片無法準備"
+  },
+  "片边": {
+    "en": "Film edge",
+    "ja": "フィルムの縁",
+    "zh-Hant": "片邊"
+  },
+  "版式名称": {
+    "en": "Layout name",
+    "ja": "レイアウト名",
+    "zh-Hant": "版式名稱"
+  },
+  "版面 DPI": {
+    "en": "Page DPI",
+    "ja": "ページ DPI",
+    "zh-Hant": "版面 DPI"
+  },
+  "版面导出格式": {
+    "en": "Layout export format",
+    "ja": "レイアウトの書き出し形式",
+    "zh-Hant": "版面導出格式"
+  },
+  "畸变强度": {
+    "en": "Distortion strength",
+    "ja": "歪曲補正の強さ",
+    "zh-Hant": "畸變強度"
+  },
+  "目标文件已存在：": {
+    "en": "Destination already exists: ",
+    "ja": "保存先がすでに存在します：",
+    "zh-Hant": "目標文件已存在："
+  },
+  "相机筛选": {
+    "en": "Camera filter",
+    "ja": "カメラの絞り込み",
+    "zh-Hant": "相機篩選"
+  },
+  "相机颜色矩阵不可逆，无法校正横向色差": {
+    "en": "Camera color matrix is singular; lateral chromatic correction is unavailable",
+    "ja": "カメラの色変換行列を反転できず、倍率色収差を補正できません",
+    "zh-Hant": "相機顏色矩陣不可逆，無法校正橫向色差"
+  },
+  "离线照片": {
+    "en": "Offline photos",
+    "ja": "オフラインの写真",
+    "zh-Hant": "離線照片"
+  },
+  "移出图库（保留文件）": {
+    "en": "Remove from library (keep files)",
+    "ja": "ライブラリーから除外（ファイルを保持）",
+    "zh-Hant": "移出圖庫（保留文件）"
+  },
+  "移出版面": {
+    "en": "Remove from layout",
+    "ja": "レイアウトから除外",
+    "zh-Hant": "移出版面"
+  },
+  "移到最上层": {
+    "en": "Bring to Top",
+    "ja": "最前面へ",
+    "zh-Hant": "移到最上層"
+  },
+  "移除此照片的配置": {
+    "en": "Remove this photo's profile",
+    "ja": "この写真のプロファイルを解除",
+    "zh-Hant": "移除此照片的配置"
+  },
+  "筛选色标": {
+    "en": "Filter color labels",
+    "ja": "カラーラベルで絞り込み",
+    "zh-Hant": "篩選色標"
+  },
+  "筛选镜头配置": {
+    "en": "Filter lens profiles",
+    "ja": "レンズプロファイルで絞り込み",
+    "zh-Hant": "篩選鏡頭配置"
+  },
+  "简体中文 (zh-Hans)": {
+    "en": "简体中文 (zh-Hans)",
+    "ja": "简体中文 (zh-Hans)",
+    "zh-Hant": "簡體中文 (zh-Hans)"
+  },
+  "类型筛选": {
+    "en": "Type filter",
+    "ja": "種類で絞り込み",
+    "zh-Hant": "類型篩選"
+  },
+  "粉": {
+    "en": "Pink",
+    "ja": "ピンク",
+    "zh-Hant": "粉"
+  },
+  "系统 HDR 已启用": {
+    "en": "System HDR is enabled",
+    "ja": "システム HDR が有効です",
+    "zh-Hant": "系統 HDR 已啟用"
+  },
+  "紫": {
+    "en": "Purple",
+    "ja": "紫",
+    "zh-Hant": "紫"
+  },
+  "紫色格纹标记超出所选色域的区域，仅用于画布，不写入导出或照片设置。": {
+    "en": "Magenta checks mark colors outside the selected gamut, only on the canvas. They are not exported or saved as photo edits.",
+    "ja": "選択色域の範囲外を紫の格子で表示します。画面専用で、書き出しや写真の編集設定には保存しません。",
+    "zh-Hant": "紫色格紋標記超出所選色域的區域，僅用于畫布，不寫入導出或照片設置。"
+  },
+  "红": {
+    "en": "Red",
+    "ja": "赤",
+    "zh-Hant": "紅"
+  },
+  "纵向": {
+    "en": "Portrait",
+    "ja": "縦",
+    "zh-Hant": "縱向"
+  },
+  "纸张": {
+    "en": "Paper",
+    "ja": "用紙",
+    "zh-Hant": "紙張"
+  },
+  "纸张尺寸": {
+    "en": "Paper size",
+    "ja": "用紙サイズ",
+    "zh-Hant": "紙張尺寸"
+  },
+  "纸张背景": {
+    "en": "Paper background",
+    "ja": "用紙の背景",
+    "zh-Hant": "紙張背景"
+  },
+  "纸张过小，无法容纳这些照片": {
+    "en": "Paper is too small for these photos",
+    "ja": "写真を配置するには用紙が小さすぎます",
+    "zh-Hant": "紙張過小，無法容納這些照片"
+  },
+  "绿": {
+    "en": "Green",
+    "ja": "緑",
+    "zh-Hant": "綠"
+  },
+  "编辑": {
+    "en": "The edit",
+    "ja": "編集内容",
+    "zh-Hant": "編輯"
+  },
+  "编辑历史": {
+    "en": "Edit history",
+    "ja": "編集履歴",
+    "zh-Hant": "編輯歷程"
+  },
+  "缺少相机、镜头或焦距元数据": {
+    "en": "Camera, lens or focal-length metadata is missing",
+    "ja": "カメラ、レンズ、焦点距離のメタデータが不足しています",
+    "zh-Hant": "缺少相機、鏡頭或焦距元數據"
+  },
+  "背景": {
+    "en": "Background",
+    "ja": "背景",
+    "zh-Hant": "背景"
+  },
+  "胶片 / 显影前设置": {
+    "en": "Film / pre-development settings",
+    "ja": "フィルム / 現像前の設定",
+    "zh-Hant": "膠片 / 顯影前設置"
+  },
+  "胶片旁路": {
+    "en": "Film bypass",
+    "ja": "フィルムをバイパス",
+    "zh-Hant": "膠片旁路"
+  },
+  "自动蒙版对象": {
+    "en": "Automatic mask target",
+    "ja": "自動マスクの対象",
+    "zh-Hant": "自動蒙版對象"
+  },
+  "色域检查": {
+    "en": "Gamut check",
+    "ja": "色域の確認",
+    "zh-Hant": "色域檢查"
+  },
+  "色标": {
+    "en": "Colour Label",
+    "ja": "カラーラベル",
+    "zh-Hant": "色標"
+  },
+  "蓝": {
+    "en": "Blue",
+    "ja": "青",
+    "zh-Hant": "藍"
+  },
+  "观片台": {
+    "en": "Light Table",
+    "ja": "ライトテーブル",
+    "zh-Hant": "觀片台"
+  },
+  "观片台 {{n0}}": {
+    "en": "Light table {{n0}}",
+    "ja": "ライトテーブル {{n0}}",
+    "zh-Hant": "觀片臺 {{n0}}"
+  },
+  "观片台引用的照片已移出图库": {
+    "en": "A light-table photo was removed from the library",
+    "ja": "ライトテーブルが参照する写真がライブラリーから除外されています",
+    "zh-Hant": "觀片臺引用的照片已移出圖庫"
+  },
+  "观片台缩放": {
+    "en": "Light-table zoom",
+    "ja": "ライトテーブルのズーム",
+    "zh-Hant": "觀片臺縮放"
+  },
+  "角度": {
+    "en": "Angle {straighten}",
+    "ja": "角度",
+    "zh-Hant": "角度"
+  },
+  "解码白平衡仅适用于 RAW 文件": {
+    "en": "Decode white balance applies to RAW files only",
+    "ja": "デコード時のホワイトバランスは RAW ファイル専用です",
+    "zh-Hant": "解碼白平衡僅適用于 RAW 文件"
+  },
+  "评级": {
+    "en": "Rating",
+    "ja": "レーティング",
+    "zh-Hant": "評級"
+  },
+  "识别主体 / 人物": {
+    "en": "Detect subject / people",
+    "ja": "被写体 / 人物を検出",
+    "zh-Hant": "識別主體 / 人物"
+  },
+  "请先关闭左侧的旧 EDR，HDR 与 EDR 互斥": {
+    "en": "Turn off legacy EDR on the left; HDR and EDR are mutually exclusive",
+    "ja": "左側の従来の EDR を無効にしてください。HDR と EDR は同時に使えません",
+    "zh-Hant": "請先關閉左側的舊 EDR，HDR 與 EDR 互斥"
+  },
+  "请先打开照片": {
+    "en": "Open a photo first",
+    "ja": "先に写真を開いてください",
+    "zh-Hant": "請先打開照片"
+  },
+  "请启用胶片模拟后查看 HDR": {
+    "en": "Enable film simulation to view HDR",
+    "ja": "HDR を見るにはフィルムシミュレーションを有効にしてください",
+    "zh-Hant": "請啟用膠片模擬后查看 HDR"
+  },
+  "读取 C1 会话": {
+    "en": "Read C1 session",
+    "ja": "C1 セッションを読み込む",
+    "zh-Hant": "讀取 C1 會話"
+  },
+  "读取 C1 目录": {
+    "en": "Read C1 catalog",
+    "ja": "C1 カタログを読み込む",
+    "zh-Hant": "讀取 C1 目錄"
+  },
+  "读取历史": {
+    "en": "Read history",
+    "ja": "履歴を読み込む",
+    "zh-Hant": "讀取歷史"
+  },
+  "读取拍摄信息": {
+    "en": "Read shooting metadata",
+    "ja": "撮影メタデータを読み込む",
+    "zh-Hant": "讀取拍攝信息"
+  },
+  "读取照片内嵌配置": {
+    "en": "Read embedded photo profile",
+    "ja": "写真の内蔵プロファイルを読み取る",
+    "zh-Hant": "讀取照片內嵌配置"
+  },
+  "起始日期": {
+    "en": "Start date",
+    "ja": "開始日",
+    "zh-Hant": "起始日期"
+  },
+  "跟随显示器可用亮度": {
+    "en": "Follow available display luminance",
+    "ja": "ディスプレイの使用可能な輝度に追従",
+    "zh-Hant": "跟隨顯示器可用亮度"
+  },
+  "软打样显示 SDR 基础图。兼容查看器可读取 ISO 增益图；与旧 EDR 互斥。": {
+    "en": "Soft proof shows the SDR base. Compatible viewers can read the ISO gain map. Mutually exclusive with legacy EDR.",
+    "ja": "校正表示は SDR のベース画像です。対応ビューアーは ISO ゲインマップを読み取れます。従来の EDR とは同時に使えません。",
+    "zh-Hant": "軟打樣顯示 SDR 基礎圖。兼容查看器可讀取 ISO 增益圖；與舊 EDR 互斥。"
+  },
+  "这一侧没有可用的回拉量，无法拉回宽容度之内。": {
+    "en": "No pull-back can bring this side inside the latitude.",
+    "ja": "この側をラチチュード内に収められる圧縮量がありません。",
+    "zh-Hant": "這一側沒有可用的回拉量，無法拉回寬容度之內。"
+  },
+  "适合窗口": {
+    "en": "Fitted",
+    "ja": "全体表示中",
+    "zh-Hant": "符合視窗"
+  },
+  "选中素材的曝光与白平衡在“输入 / 相机”中；成片调色作用于合成胶片。": {
+    "en": "Exposure and white balance for the selected source are in Input / Camera; grading applies to the composite film.",
+    "ja": "選択ソースの露出とホワイトバランスは「入力 / カメラ」にあります。色調整は合成フィルムに適用します。",
+    "zh-Hant": "選中素材的曝光與白平衡在“輸入 / 相機”中；成片調色作用于合成膠片。"
+  },
+  "选择 Capture One 会话文件夹": {
+    "en": "Choose Capture One session folder",
+    "ja": "Capture One セッションのフォルダーを選択",
+    "zh-Hant": "選擇 Capture One 會話文件夾"
+  },
+  "选择 Capture One 目录文件夹": {
+    "en": "Choose Capture One catalog folder",
+    "ja": "Capture One カタログのフォルダーを選択",
+    "zh-Hant": "選擇 Capture One 目錄文件夾"
+  },
+  "选择导入 ·": {
+    "en": "Choose imports ·",
+    "ja": "読み込む写真を選択 ·",
+    "zh-Hant": "選擇導入 ·"
+  },
+  "选择导入文件夹": {
+    "en": "Choose import folder",
+    "ja": "読み込みフォルダーを選択",
+    "zh-Hant": "選擇導入文件夾"
+  },
+  "选择底层或上层，可独立调整曝光、白平衡、缩放、位置和旋转，或单独查看素材。胶片、局部蒙版和成片调色共用。": {
+    "en": "Select the bottom or top exposure to adjust exposure, white balance, scale, position and rotation, or view its source alone. Film, local masks and grading are shared.",
+    "ja": "下または上の露光を選択し、露出・ホワイトバランス・拡大率・位置・回転を個別に調整、またはソースを単独表示できます。フィルム、ローカルマスク、成片の色調整は共通です。",
+    "zh-Hant": "選擇底層或上層，可獨立調整曝光、白平衡、縮放、位置和旋轉，或單獨查看素材。膠片、局部蒙版和成片調色共用。"
+  },
+  "选择新图库的保存位置": {
+    "en": "Choose a location for the new library",
+    "ja": "新しいライブラリーの保存先を選択",
+    "zh-Hant": "選擇新圖庫的保存位置"
+  },
+  "选择本机 Adobe / LCP 配置文件夹": {
+    "en": "Choose a local Adobe / LCP profile folder",
+    "ja": "ローカルの Adobe / LCP プロファイルフォルダーを選択",
+    "zh-Hant": "選擇本機 Adobe / LCP 配置文件夾"
+  },
+  "选择照片": {
+    "en": "Select photos",
+    "ja": "写真を選択",
+    "zh-Hant": "選擇照片"
+  },
+  "选择版式…": {
+    "en": "Choose layout…",
+    "ja": "レイアウトを選択…",
+    "zh-Hant": "選擇版式…"
+  },
+  "选择要导入的照片": {
+    "en": "Choose photos to import",
+    "ja": "読み込む写真を選択",
+    "zh-Hant": "選擇要導入的照片"
+  },
+  "选择观片台": {
+    "en": "Select light table",
+    "ja": "ライトテーブルを選択",
+    "zh-Hant": "選擇觀片臺"
+  },
+  "配置": {
+    "en": "Profile",
+    "ja": "プロファイル",
+    "zh-Hant": "配置"
+  },
+  "重新关联原件": {
+    "en": "Relink originals",
+    "ja": "原本を再リンク",
+    "zh-Hant": "重新關聯原件"
+  },
+  "重新关联原件（保留编辑）": {
+    "en": "Relink original (keep edits)",
+    "ja": "原本を再リンク（編集を保持）",
+    "zh-Hant": "重新關聯原件（保留編輯）"
+  },
+  "镜头库超过本版容量，请按相机或镜头分组导入": {
+    "en": "Lens library exceeds this version's capacity; import by camera or lens group",
+    "ja": "レンズライブラリーが上限を超えました。カメラやレンズごとに読み込んでください",
+    "zh-Hant": "鏡頭庫超過本版容量，請按相機或鏡頭分組導入"
+  },
+  "镜头校正仅适用于 RAW 文件": {
+    "en": "Lens correction is for RAW files",
+    "ja": "レンズ補正は RAW ファイルのみです",
+    "zh-Hant": "鏡頭校正僅適用於 RAW 檔案"
+  },
+  "镜头校正需要三通道 RAW 解码": {
+    "en": "Lens correction needs a three-channel RAW decode",
+    "ja": "レンズ補正には 3 チャンネルの RAW デコードが必要です",
+    "zh-Hant": "鏡頭校正需要三通道 RAW 解碼"
+  },
+  "镜头校正：": {
+    "en": "Lens correction: ",
+    "ja": "レンズ補正：",
+    "zh-Hant": "鏡頭校正："
+  },
+  "镜头筛选": {
+    "en": "Lens filter",
+    "ja": "レンズで絞り込み",
+    "zh-Hant": "鏡頭篩選"
+  },
+  "镜头配置库": {
+    "en": "Lens profile library",
+    "ja": "レンズプロファイルライブラリー",
+    "zh-Hant": "鏡頭配置庫"
+  },
+  "镜头配置文件在此焦距和光圈下没有校准数据": {
+    "en": "Lens profile has no calibration at this focal length and aperture",
+    "ja": "この焦点距離と絞りの校正データがありません",
+    "zh-Hant": "鏡頭配置文件在此焦距和光圈下沒有校準數據"
+  },
+  "镜头配置文件返回了无效的自动裁切": {
+    "en": "Lens profile returned an invalid automatic crop",
+    "ja": "レンズプロファイルの自動クロップが無効です",
+    "zh-Hant": "鏡頭配置文件返回了無效的自動裁切"
+  },
+  "降序 ↓": {
+    "en": "Descending ↓",
+    "ja": "降順 ↓",
+    "zh-Hant": "降序 ↓"
+  },
+  "随照片保存，最多 256 步；复杂蒙版历史按 32 MB 限额保留最近步骤。": {
+    "en": "Saved with each photo, up to 256 steps. Complex-mask history keeps recent steps within a 32 MB limit.",
+    "ja": "写真ごとに最大 256 段階を保存します。複雑なマスクの履歴は 32 MB 内で新しい段階を保持します。",
+    "zh-Hant": "隨照片保存，最多 256 步；復雜蒙版歷史按 32 MB 限額保留最近步驟。"
+  },
+  "隐藏校正后的空白边缘": {
+    "en": "Hide blank edges after correction",
+    "ja": "補正後の余白を隠す",
+    "zh-Hant": "隱藏校正后的空白邊緣"
+  },
+  "集合名称": {
+    "en": "Collection name",
+    "ja": "コレクション名",
+    "zh-Hant": "集合名稱"
+  },
+  "青": {
+    "en": "Aqua",
+    "ja": "水色",
+    "zh-Hant": "青"
+  },
+  "高": {
+    "en": "Height",
+    "ja": "高さ",
+    "zh-Hant": "高"
+  },
+  "高光与阴影曲线会交叉，请减少其中一侧的回拉。": {
+    "en": "The highlight and shadow curves would cross; reduce one side.",
+    "ja": "ハイライトとシャドウのカーブが交差します。どちらかの圧縮量を減らしてください。",
+    "zh-Hant": "高光與陰影曲線會交叉，請減少其中一側的回拉。"
+  },
+  "黄": {
+    "en": "Yellow",
+    "ja": "黄",
+    "zh-Hant": "黃"
+  },
+  "照片编辑": {
+    "en": "Photo edits",
+    "ja": "写真の編集",
+    "zh-Hant": "照片編輯"
+  },
+  "水印素材": {
+    "en": "Watermark assets",
+    "ja": "透かし素材",
+    "zh-Hant": "浮水印素材"
+  },
+  "外部目录临时副本": {
+    "en": "External catalog snapshots",
+    "ja": "外部カタログの一時コピー",
+    "zh-Hant": "外部目錄暫存副本"
+  },
+  "调色预设": {
+    "en": "Look presets",
+    "ja": "調色プリセット",
+    "zh-Hant": "調色預設"
+  },
+  "当前图库内原件": {
+    "en": "Library originals",
+    "ja": "ライブラリ内の原本",
+    "zh-Hant": "目前圖庫內原件"
+  },
+  "当前图库导出": {
+    "en": "Library exports",
+    "ja": "ライブラリの書き出し",
+    "zh-Hant": "目前圖庫匯出"
+  },
+  "当前图库变体": {
+    "en": "Library variants",
+    "ja": "ライブラリのバリアント",
+    "zh-Hant": "目前圖庫變體"
+  }
+}

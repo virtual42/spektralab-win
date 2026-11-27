@@ -1,4 +1,7 @@
+#include "projective.hpp"
 #include "pipeline.hpp"
+#include "local_masks.hpp"
+#include "perspective.hpp"
 #include "timer.hpp"
 #include "halation_psf.hpp"
 #if !defined(__APPLE__) || defined(SPK_VULKAN_BACKEND)
@@ -146,26 +149,23 @@ bool Pipeline::build(const Params& params, std::string& error) {
     // the two knees must not cross, because the gap between them is the
     // identity core. A client that sends a crossed pair gets a refusal, not a
     // curve that silently picks one branch.
-    if (const SceneLatitudeParams& sl = params_.camera.scene_latitude;
-        sl.active && sl.highlight_room > 0.0 && sl.shadow_room > 0.0 &&
-        !(sl.shadow_knee < sl.highlight_knee)) {
+    const auto crossed = [](bool active, double shadow_room, double highlight_room,
+                            double shadow_knee, double highlight_knee) {
+        return active && shadow_room > 0 && highlight_room > 0 && shadow_knee >= highlight_knee;
+    };
+    const SceneLatitudeParams& sl = params_.camera.scene_latitude;
+    if (crossed(sl.active, sl.shadow_room, sl.highlight_room, sl.shadow_knee, sl.highlight_knee) ||
+        crossed(sl.split > 0 && sl.b_active, sl.b_shadow_room, sl.b_highlight_room, sl.b_shadow_knee, sl.b_highlight_knee)) {
         error = "scene latitude: the shadow knee must lie below the highlight knee";
         return false;
     }
-    if (params_.settings.rgb_to_raw_method != "hanatos2025") {
-        error = "rgb_to_raw_method '" + params_.settings.rgb_to_raw_method +
-                "' is not implemented by the native engine (only hanatos2025)";
-        return false;
-    }
+
     if (params_.settings.use_enlarger_lut || params_.settings.use_scanner_lut) {
         error = "the enlarger/scanner LUT approximations are not implemented by the native "
                 "engine; it always evaluates the exact spectral integral";
         return false;
     }
-    if (params_.camera.diffusion_filter.active || params_.enlarger.diffusion_filter.active) {
-        error = "diffusion filters are not implemented by the native engine";
-        return false;
-    }
+
     if (params_.io.crop || params_.io.upscale_factor != 1.0) {
         error = "the legacy io.crop / io.upscale_factor path is not implemented by the native "
                 "engine; use io.geometry";
@@ -204,7 +204,14 @@ bool Pipeline::build(const Params& params, std::string& error) {
         bare.filter.clear();
         if (!film_sensitivity(*colour_, *blob_, film, bare, film_sensitivity_edge_, error)) return false;
     }
-    {
+    if (params_.settings.rgb_to_raw_method == "mallett2019") {
+        if (!mallett_matrix(*colour_, *blob_, film, film_sensitivity_, params_.io.input_color_space, tc_b_host_, error))
+            return false;
+        double row[9];
+        transposed(tc_b_host_, row);
+        baked_.tc_b_matrix = gpu_->upload_persistent_f32(row, 9, error);
+        if (!baked_.tc_b_matrix) return false;
+    } else {
         const Vec* lut = nullptr;
         size_t side = 0;
         if (!cache_->tc_lut(*colour_, *blob_, film, params_.settings,
@@ -214,8 +221,7 @@ bool Pipeline::build(const Params& params, std::string& error) {
         baked_.tc_lut = gpu_->upload_persistent_f32(lut->data(), lut->size(), error);
         if (!baked_.tc_lut) return false;
         tc_lut_host_ = *lut;
-    }
-    {
+
         Mat3 m;
         if (!tc_b_matrix(*colour_, *blob_, params_.io.input_color_space,
                          film.info.reference_illuminant, m, error)) return false;
@@ -408,12 +414,7 @@ bool Pipeline::build(const Params& params, std::string& error) {
 
     // --- CAM16-UCS ---------------------------------------------------------
     const GamutCompressSpec& og = params_.io.output_gamut_compress;
-    if (og.algorithm != "off") {
-        if (og.algorithm != "cam16ucs") {
-            error = "output gamut compression '" + og.algorithm + "' is not implemented by the "
-                    "native engine (only cam16ucs and off)";
-            return false;
-        }
+    if (og.algorithm == "cam16ucs") {
         const Cam16Setup* cached = nullptr;
         if (!cache_->cam16(*colour_, params_.io.output_color_space, cached, error)) return false;
         cam16_ = *cached;
@@ -442,6 +443,41 @@ bool Pipeline::build(const Params& params, std::string& error) {
             return false;
     }
 
+    if (og.algorithm != "off" && og.algorithm != "cam16ucs") {
+        const std::string& method = og.algorithm;
+        const bool jz = method == "jzazbz";
+        baked_.polar_mode = method == "aces_rgc" ? 1 : method == "oklch" ? 2 : method == "oklrab" ? 3 : 4;
+        Vec constants = {og.knee[0], og.knee[1], og.knee[2], og.lightness_compression[0],
+                         og.lightness_compression[1], og.lightness_compression[2],
+                         og.lightness_compression_active ? 1.0 : 0.0, 1.0};
+        if (method != "aces_rgc") {
+            Mat3 rgb_xyz, xyz_rgb;
+            if (!colour_->matrix_RGB_to_XYZ(params_.io.output_color_space, nullptr, "CAT02", rgb_xyz, error) ||
+                !colour_->matrix_XYZ_to_RGB(params_.io.output_color_space, nullptr, "CAT02", xyz_rgb, error)) return false;
+            double rows[9];
+            for (const auto* m : {&rgb_xyz, &xyz_rgb}) {
+                m->to_row_major(rows);
+                constants.insert(constants.end(), rows, rows+9);
+            }
+            const std::string xyz_lms = jz ? "gamut/jz_xyz_lms" : "gamut/ok_xyz_lms";
+            const std::string lms_lab = jz ? "gamut/jz_lms_izab" : "gamut/ok_lms_lab";
+            Vec data;
+            for (const auto& key : {xyz_lms, lms_lab, lms_lab+"_inv", xyz_lms+"_inv"}) {
+                if (!blob_->get(key, data, error) || data.size() != 9) return false;
+                constants.insert(constants.end(), data.begin(), data.end());
+            }
+            if (jz) {
+                if (!blob_->get("gamut/white/"+params_.io.output_color_space, data, error) || data.size()!=1) return false;
+                constants[7] = data.front();
+            }
+            if (!blob_->get("gamut/"+method+"/"+params_.io.output_color_space, data, error) ||
+                data.size() != kCmaxNL*kCmaxNH) return false;
+            constants.insert(constants.end(), data.begin(), data.end());
+        }
+        baked_.polar_gamut = gpu_->upload_persistent_f32(constants.data(), constants.size(), error);
+        if (!baked_.polar_gamut) return false;
+    }
+
     // --- the black/white scanner references --------------------------------
     bw_active_ = params_.scanner.black_correction || params_.scanner.white_correction;
     if (bw_active_) {
@@ -449,11 +485,12 @@ bool Pipeline::build(const Params& params, std::string& error) {
         // the correction line works in linear light.
         black_level_ = colour_->cctf_decode(params_.scanner.black_level, "sRGB");
         white_level_ = colour_->cctf_decode(params_.scanner.white_level, "sRGB");
+        if (params_.io.scan_film && !update_bw_references(error)) return false;
     }
 
     // The node count the frontend's progress bar divides by. Counted the same
     // way as `len(pipe._topology)`: the nodes that survive pruning.
-    node_count_ = 0;
+    node_count_ = scene_curve_wanted() ? 1 : 0;
     node_count_ += 1;                                                    // input_cast
     node_count_ += params_.io.input_cctf_decoding ? 1 : 0;               // decode_input
     node_count_ += params_.io.geometry.is_identity() ? 0 : 1;            // geometry
@@ -594,7 +631,16 @@ bool Pipeline::node_decode_input(const Image& in, Image& out, std::string& error
                           in.elements(), error);
 }
 
-bool Pipeline::node_geometry(const Image& in, Image& out, std::string& error) {
+bool Pipeline::node_geometry(const Image& original, Image& out, std::string& error) {
+    const auto& crop=params_.io.geometry;
+    if (!projective::fits_crop(crop.crop_x,crop.crop_y,crop.crop_w,crop.crop_h,crop.rotation_deg,
+                              crop.vertical,crop.horizontal,original.w,original.h)) {
+        error="geometry: crop extends outside source"; return false;
+    }
+    Image in=original;
+    if(params_.io.geometry.vertical||params_.io.geometry.horizontal) {
+        Image corrected;if(!perspective_resample(gpu_,in,params_.io.geometry.vertical,params_.io.geometry.horizontal,corrected,error))return false;in=std::move(corrected);
+    }
     // The pre-crop long edge is the film's, whatever part of the frame the
     // user kept -- so grain and halation do not coarsen when a crop is
     // applied. Recorded before the identity check, as the reference's node
@@ -610,6 +656,7 @@ bool Pipeline::node_geometry(const Image& in, Image& out, std::string& error) {
     // to pass the frame's shape in, which is what `film_prefix` already does
     // for the identical line: whoever takes the class off `geometry` should
     // take the shape as a parameter at the same time.
+    local_mask_source_w_ = in.w; local_mask_source_h_ = in.h;
     source_long_edge_ = std::max(in.h, in.w);
     const GeometryParams& g = params_.io.geometry;
     if (g.is_identity()) { out = in; return true; }
@@ -887,6 +934,8 @@ bool Pipeline::node_auto_exposure(const Image& in, Image& out, std::string& erro
 
 bool Pipeline::node_upsample(const Image& in, Image& out, std::string& error) {
     Timer t(this, "filming.expose.upsample");
+    if (params_.settings.rgb_to_raw_method == "mallett2019")
+        return matmul3(in, baked_.tc_b_matrix, out, error);
     // Hanatos 2025: RGB -> (tc, b) -> bicubic tc_lut -> * b.
     Image tc;
     tc.h = in.h;
@@ -1262,17 +1311,7 @@ bool Pipeline::node_halation(Image raw, Image& out, std::string& error) {
 
 bool Pipeline::node_expose_log(const Image& in, Image& out, std::string& error) {
     Timer t(this, "filming.expose.log");
-    // `black_white_filming_exposure_correction` is 1.0 for negative film and
-    // for a print-side scan, which is every configuration the wire can reach
-    // today; positive film scanned directly is the one that is not.
-    double correction[3];
-    fill3(correction, 1.0);
-    if (bw_active_ && params_.io.scan_film && params_.film.info.is_positive()) {
-        error = "black/white correction on a directly scanned positive film is not implemented "
-                "by the native engine";
-        return false;
-    }
-    const float k[3] = {float(correction[0]), float(correction[1]), float(correction[2])};
+    const float k[3] = {float(film_bw_gain_), float(film_bw_gain_), float(film_bw_gain_)};
     gpu::BufferRef k_buf = gpu_->upload(k, sizeof k, error);
     if (!k_buf) return false;
     if (!alloc_like(in, out, error)) return false;
@@ -1578,16 +1617,9 @@ void Pipeline::correction_line(double& m, double& q, double& midgray_corrected) 
 
 bool Pipeline::update_bw_references(std::string& error) {
     if (!bw_active_) return true;
-    if (params_.io.scan_film) {
-        if (params_.film.info.is_positive()) {
-            error = "black/white correction on a directly scanned positive film is not implemented "
-                    "by the native engine";
-            return false;
-        }
-        return true;   // negative film scanned directly is not corrected
-    }
-    if (params_.print.info.is_positive() || !have_print_references_) return true;
-
+    const bool slide = params_.io.scan_film && params_.film.info.is_positive();
+    if (!slide && (params_.io.scan_film || params_.print.info.is_positive() || !have_print_references_))
+        return true;
     // The paper's own black and white: develop the two reference exposures on
     // the paper's *raw* curves, then read their Y through the scanner.
     const Profile& print = params_.print;
@@ -1599,16 +1631,7 @@ bool Pipeline::update_bw_references(std::string& error) {
     if (!gpu_->read(baked_.scan_chd.get(), 0, chd, sizeof chd, error) ||
         !gpu_->read(baked_.scan_base.get(), 0, base, sizeof base, error) ||
         !gpu_->read(baked_.scan_ixs.get(), 0, ixs, sizeof ixs, error)) return false;
-    auto develop_and_y = [&](const Vec& log_raw) -> double {
-        double cmy[3];
-        for (int c = 0; c < 3; ++c) {
-            Vec xs(k), ys(k);
-            for (size_t i = 0; i < k; ++i) {
-                xs[i] = print.data.log_exposure[i];
-                ys[i] = print.data.density_curves[3 * i + size_t(c)];
-            }
-            cmy[c] = interp(log_raw[size_t(c)], xs.data(), ys.data(), k);
-        }
+    auto scan_y = [&](const double cmy[3]) -> double {
         // The scanner's spectral integral on one pixel, with the constants the
         // build already prepared.
         double acc = 0.0;
@@ -1619,8 +1642,36 @@ bool Pipeline::update_bw_references(std::string& error) {
         }
         return std::fmax(acc, 0.0) + 1e-10;
     };
-    y_black_ = develop_and_y(log_raw_print_black_);
-    y_white_ = develop_and_y(log_raw_print_white_);
+    if (slide) {
+        const auto& data = params_.film.data;
+        const size_t count = data.n_exposure;
+        double black[3], white[3] = {};
+        for (int c = 0; c < 3; ++c) black[c] = nanmax(data.density_curves.data() + c, count, 3);
+        y_black_ = scan_y(black);
+        y_white_ = scan_y(white);
+        double m, q, midgray;
+        correction_line(m, q, midgray);
+        Vec inverse_curve(count);
+        for (size_t i = 0; i < count; ++i)
+            inverse_curve[i] = -nanmean(data.density_curves.data() + 3 * i, 3);
+        const double base_density = nanmean(data.base_density.data(), data.base_density.size());
+        auto exposure_at = [&](double y) {
+            return interp(std::log10(y) + base_density, inverse_curve.data(), data.log_exposure.data(), count);
+        };
+        film_bw_gain_ = std::pow(10.0, exposure_at(midgray) - exposure_at(kMidgray));
+    } else {
+        auto develop_and_y = [&](const Vec& log_raw) {
+            double cmy[3];
+            for (int c = 0; c < 3; ++c) {
+                Vec ys(k);
+                for (size_t i = 0; i < k; ++i) ys[i] = print.data.density_curves[3*i + c];
+                cmy[c] = interp(log_raw[c], print.data.log_exposure.data(), ys.data(), k);
+            }
+            return scan_y(cmy);
+        };
+        y_black_ = develop_and_y(log_raw_print_black_);
+        y_white_ = develop_and_y(log_raw_print_white_);
+    }
     return true;
 }
 
@@ -1631,6 +1682,8 @@ bool Pipeline::node_enlarger_spectral(const Image& in, Image& out, std::string& 
 }
 
 bool Pipeline::node_print_exposure(const Image& in, Image& out, std::string& error) {
+    if (params_.enlarger.diffusion_filter.active && params_.enlarger.diffusion_filter.strength > 0 &&
+        !params_.debug.deactivate_spatial_effects) return node_diffusion(in, out, true, error);
     Timer t(this, "printing.expose.print_exposure");
     const float k[3] = {float(print_exposure_gain_[0]), float(print_exposure_gain_[1]),
                         float(print_exposure_gain_[2])};
@@ -1792,6 +1845,11 @@ bool Pipeline::node_gamut_compress(const Image& in, Image& out, std::string& err
     if (params_.io.output_gamut_compress.algorithm == "off") { out = in; return true; }
     Timer t(this, "scanning.gamut_compress");
     if (!alloc_like(in, out, error)) return false;
+    if (baked_.polar_gamut) {
+        const uint32_t meta[4] = {uint32_t(in.pixels()), baked_.polar_mode, uint32_t(kCmaxNL), uint32_t(kCmaxNH)};
+        return gpu_->dispatch("spk_polar_gamut", {gpu::Arg::buf(in.buf), gpu::Arg::buf(baked_.polar_gamut),
+                              gpu::Arg::inline_bytes(meta, 4), gpu::Arg::buf(out.buf)}, in.pixels(), error);
+    }
     const uint32_t meta[4] = {uint32_t(in.pixels()), uint32_t(baked_.cam16_nl),
                               uint32_t(baked_.cam16_nh), baked_.cam16_lightness ? 1u : 0u};
     return gpu_->dispatch("spk_cam16ucs_compress",
@@ -1895,6 +1953,13 @@ bool Pipeline::film_prefix(const Image& in, const FrameShape& frame, Image& cur,
     SPK_NODE(advance_if_ok(node_decode_input(cur, next, error), cur, next));
     SPK_NODE(advance_if_ok(node_geometry(cur, next, error), cur, next));
     SPK_NODE(advance_if_ok(node_auto_exposure(cur, next, error), cur, next));
+    local_masks_=masks::Baked{};
+    if(!params_.camera.local_scene_masks.empty()&&!params_.debug.lut_mode) {
+        Json layers;if(!Json::parse(params_.camera.local_scene_masks,layers,error))return false;
+        const auto frame=masks::frame_for(params_.io.geometry,local_mask_source_w_,local_mask_source_h_);
+        if(!masks::bake(gpu_,layers,frame,local_masks_,error,scene_mask_cache_))return false;
+        if(local_masks_.noise){Image cleaned;if(!masks::denoise(gpu_,cur,local_masks_,cleaned,error))return false;cur=std::move(cleaned);}
+    }
 
     // `preprocess.crop_rescale`: at the shipped defaults its only job is to
     // fix the film's pixel pitch, which every micrometre-specified effect
@@ -1945,6 +2010,8 @@ bool Pipeline::film_scale_and_expose(Chain in, Chain& out, std::string& error) {
     // spectral reconstruction exactly (§12.2), and this is the band-able
     // stage, so the node strips with it.
     if (scene_latitude_wanted()) { SPK_NODE(advance_if_ok(node_scene_latitude(cur, next, error), cur, next)); }
+    if(local_masks_.count){if(!masks::apply_scene_baked(gpu_,cur,local_masks_,next,error,strip_plane_h_?strip_plane_h_:cur.h,band_row0_))return false;cur=next;}
+    if (scene_curve_wanted()) { SPK_NODE(advance_if_ok(node_scene_curve(cur, next, error), cur, next)); }
     SPK_NODE(advance_if_ok(node_upsample(cur, next, error), cur, next));
     SPK_NODE(advance_if_ok(node_exposure(cur, next, error), cur, next));
     // Spectral reconstruction leaves two- and one-channel scratch planes.
@@ -1984,6 +2051,7 @@ bool Pipeline::film_boost(Chain in, Chain& out, std::string& error) {
     Image cur = std::move(in.cur), next;
     SPK_NODE(advance_if_ok(node_boost(cur, next, error), cur, next));
     SPK_NODE(advance_if_ok(node_headroom(cur, next, error), cur, next));
+    SPK_NODE(advance_if_ok(node_diffusion(cur, next, false, error), cur, next));
     out = std::move(in);
     out.cur = std::move(cur);
     return true;
@@ -2181,10 +2249,13 @@ uint32_t Pipeline::choose_strip_height(uint32_t plane_h, uint32_t node_count,
     return requested_rows;
 }
 
-std::vector<StripSpan> Pipeline::strip_plan(uint32_t plane_h) const {
+std::vector<StripSpan> Pipeline::strip_plan(const Image& plane, size_t working_bytes) const {
+    const uint32_t plane_h = plane.h;
+    const uint32_t requested_rows = working_bytes ? uint32_t(std::max<size_t>(1, working_bytes / (size_t(plane.w) * 3 * sizeof(float))))
+                                                  : uint32_t(params_.settings.strip_rows);
     const uint32_t rows = choose_strip_height(plane_h, uint32_t(node_count_),
                                               size_t(params_.settings.strip_budget_bytes),
-                                              uint32_t(params_.settings.strip_rows));
+                                              requested_rows);
     std::vector<StripSpan> plan;
     for (uint32_t y = 0; y < plane_h; y += rows) {
         plan.push_back({y, std::min(rows, plane_h - y)});
@@ -2194,6 +2265,8 @@ std::vector<StripSpan> Pipeline::strip_plan(uint32_t plane_h) const {
 
 bool Pipeline::run_film(const Image& in, Image& out, Progress* progress, std::string& error) {
     if (!built_) { error = "pipeline was not built"; return false; }
+    if (const size_t bytes = gpu_->pressure_band_bytes(in.bytes()); bytes && !overscan_wanted())
+        return run_film_striped(in, out, progress, error, bytes);
     progress_ = progress;
     if (progress_) { progress_->total_nodes = node_count_; progress_->fired = 0; }
     last_ae_ev_.reset();
@@ -2223,7 +2296,10 @@ bool Pipeline::run_stages_striped(const Stage* stages, size_t count, Chain& chai
     for (size_t i = 0; i < count; ++i) {
         const Stage& st = stages[i];
         const char* resolution = "whole";
-        if (st.klass == StageClass::Pointwise) {
+        const bool optical_print = st.run == &Pipeline::print_spectral && !params_.io.scan_film && !di_active_ &&
+            params_.enlarger.diffusion_filter.active && params_.enlarger.diffusion_filter.strength > 0 &&
+            !params_.debug.deactivate_spatial_effects;
+        if (st.klass == StageClass::Pointwise && !optical_print) {
             band_able[i] = true;
             resolution = "banded";
         } else if (st.klass == StageClass::Neighbourhood) {
@@ -2397,7 +2473,7 @@ bool Pipeline::band_into(const Image& band, const BandRead& read, Image& plane,
 }
 
 bool Pipeline::run_film_striped(const Image& in, Image& out, Progress* progress,
-                               std::string& error) {
+                                std::string& error, size_t working_bytes) {
     if (!built_) { error = "pipeline was not built"; return false; }
     progress_ = progress;
     if (progress_) { progress_->total_nodes = node_count_; progress_->fired = 0; }
@@ -2410,7 +2486,7 @@ bool Pipeline::run_film_striped(const Image& in, Image& out, Progress* progress,
     chain.cur = std::move(cur);
     Progress::StripRun report;
     report.stage = "film";
-    report.plan = strip_plan(cur.h);
+    report.plan = strip_plan(chain.cur, working_bytes);
     if (!run_stages_striped(kFilmStages, kFilmStageCount, chain, report.plan, report, error)) {
         return false;
     }
@@ -2458,6 +2534,8 @@ bool Pipeline::print_segment(const Image& cmy, Image& out, std::string& error) {
 }
 
 bool Pipeline::run_print(const Image& cmy, Image& out, Progress* progress, std::string& error) {
+    if (const size_t bytes = gpu_->pressure_band_bytes(cmy.bytes()); bytes && !overscan_wanted())
+        return run_print_striped(cmy, out, progress, error, bytes);
     if (!built_) { error = "pipeline was not built"; return false; }
     progress_ = progress;
     if (pixel_size_um_ <= 0.0) {
@@ -2480,7 +2558,7 @@ bool Pipeline::run_print(const Image& cmy, Image& out, Progress* progress, std::
 }
 
 bool Pipeline::run_print_striped(const Image& cmy, Image& out, Progress* progress,
-                                 std::string& error) {
+                                 std::string& error, size_t working_bytes) {
     if (!built_) { error = "pipeline was not built"; return false; }
     progress_ = progress;
     if (pixel_size_um_ <= 0.0) {
@@ -2494,7 +2572,7 @@ bool Pipeline::run_print_striped(const Image& cmy, Image& out, Progress* progres
     chain.cur = cmy;
     Progress::StripRun report;
     report.stage = "print";
-    report.plan = strip_plan(cmy.h);
+    report.plan = strip_plan(cmy, working_bytes);
     const bool ok = run_stages_striped(kPrintStages, kPrintStageCount, chain, report.plan, report,
                                        error);
     release_contrast_mask();

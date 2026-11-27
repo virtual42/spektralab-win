@@ -109,6 +109,7 @@ export interface HelloResult {
   /** Optional RAW preview modes; embedded-only never falls back to RAW decode. */
   thumbnail_options?: string[];
   tiff_options?: string[];
+  hdr_formats?: string[];
   /** "no-film": export_frame and render_proof take `no_film` -- the decode instead of the print (R4). */
   frame_options?: string[];
   /** Frontend-side: true when the mock host answered. */
@@ -130,7 +131,7 @@ export interface ParamsSchema {
 }
 
 export interface FileMetadata {
-  lens_correction?: { available: boolean; applied: boolean; profile?: string; reason?: string; distortion: boolean; tca: boolean; vignetting: boolean; scale: number };
+  lens_correction?: { available: boolean; applied: boolean; profile?: string; reason?: string; distortion: boolean; tca: boolean; vignetting: boolean; scale: number; focus_distance_m?: number; focus_distance_assumed?: boolean };
   make?: string;
   model?: string;
   lens?: string;
@@ -173,7 +174,7 @@ export interface OpenResult {
   metadata: FileMetadata;
   params: WireParams;
   pair_info?: PairInfo;
-  timings_ms?: { decode?: number; open?: number; raw?: RawTimings };
+  timings_ms?: { decode?: number; open?: number; raw?: RawTimings; source_reused?: boolean };
 }
 
 export interface RawTimings {
@@ -181,13 +182,15 @@ export interface RawTimings {
   openmp_enabled: boolean; workers: number;
 }
 
+export type PreviewWorkload = 'low' | 'balanced' | 'full';
+
 /** Cached film print -> encoded ProPhoto grade -> geometry -> size -> display. */
 export interface RenderViewResult {
   image: ImageInfo;
   tier: Tier;
   generation: number;
   print_cached: boolean;
-  timings_ms: { print: number; post: number; readback: number; total: number };
+  timings_ms: { print: number; post: number; readback: number; total: number; yield?: number };
 }
 
 /** File-resolution processing and selected-depth quantisation precede the

@@ -1,0 +1,94 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(binding=0, std430) readonly buffer Source { float rgb[]; };
+layout(binding=1, std430) readonly buffer Setup { float k[]; };
+layout(binding=2, std430) readonly buffer Dimensions { uint count; uint mode; uint nl; uint nh; };
+layout(binding=3, std430) writeonly buffer Destination { float result[]; };
+
+// Setup packs the knee parameters, then six row-major matrices and the Cmax grid.
+vec3 transform(uint m, vec3 v) {
+    uint i = 8u + 9u*m;
+    return vec3(dot(v,vec3(k[i],k[i+1],k[i+2])), dot(v,vec3(k[i+3],k[i+4],k[i+5])),
+                dot(v,vec3(k[i+6],k[i+7],k[i+8])));
+}
+float knee(float value, uint i) {
+    if (value <= k[i]) return value;
+    float scale = k[i+1]-k[i], x = (value-k[i])/scale, p = k[i+2];
+    // Equivalent reciprocal form avoids overflow when Cmax is near zero.
+    float bent = x > 1.0 ? pow(1.0+pow(1.0/x,p),-1.0/p) : x*pow(1.0+pow(x,p),-1.0/p);
+    return k[i]+scale*bent;
+}
+float chromaLimit(float light, float hue, bool jz) {
+    float l = clamp(jz ? (light-0.002)/0.178 : (light-0.02)/0.98, 0.0, 1.0)*float(nl-1u);
+    float h = (hue+3.141592653589793)*float(nh)/6.283185307179586;
+    uint l0 = min(uint(l),nl-2u), h0 = uint((int(floor(h)) + int(nh)) % int(nh)), h1 = (h0+1u) % nh;
+    uint row = 62u+l0*nh;
+    return max(mix(mix(k[row+h0],k[row+h1],fract(h)),
+                   mix(k[row+nh+h0],k[row+nh+h1],fract(h)), l-float(l0)), 1e-9);
+}
+const float pqN=2610.0/16384.0, pqP=1.7*2523.0/32.0;
+const float c1=3424.0/4096.0, c2=2413.0/128.0, c3=2392.0/128.0, d0=1.629549953e-11;
+vec3 spow(vec3 x, float p) { return sign(x)*pow(abs(x),vec3(p)); }
+// PQ raises a ratio very close to one to the 134th power. Form its
+// difference from one before rounding, in both directions.
+float logOnePlus(float x) {
+    if (abs(x)>0.25) return log(1.0+x);
+    float t=x/(2.0+x), t2=t*t;
+    return 2.0*t*(1.0+t2*(1.0/3.0+t2*(1.0/5.0+t2*(1.0/7.0+t2/9.0))));
+}
+float expMinusOne(float x) {
+    if (abs(x)>0.25) return exp(x)-1.0;
+    return x*(1.0+x*(0.5+x*(1.0/6.0+x*(1.0/24.0+x*(1.0/120.0+x/720.0)))));
+}
+float encodePQ(float v) {
+    float diff=((c1-1.0)+(c2-c3)*v)/(1.0+c3*v);
+    return diff > -1.0 ? exp(pqP*logOnePlus(diff)) : -pow(abs(1.0+diff),pqP);
+}
+float decodePQ(float v) {
+    float diff=v>0.0 ? expMinusOne(log(v)/pqP) : -1.0-pow(abs(v),1.0/pqP);
+    float base=max((1.0-c1)+diff,0.0)/((c2-c3)-c3*diff);
+    return 100.0*sign(base)*pow(abs(base),1.0/pqN);
+}
+vec3 perceptual(vec3 xyz, bool jz) {
+    if (!jz) return transform(3u,spow(transform(2u,xyz),1.0/3.0));
+    vec3 prime = vec3(1.15*xyz.x-0.15*xyz.z,0.66*xyz.y+0.34*xyz.x,xyz.z);
+    vec3 v = spow(transform(2u,prime)/100.0,pqN); // 100 cd/m² white / PQ peak 10000
+    vec3 jab = transform(3u,vec3(encodePQ(v.x),encodePQ(v.y),encodePQ(v.z)));
+    jab.x = 0.44*jab.x/(1.0-0.56*jab.x)-d0;
+    return jab;
+}
+vec3 fromPerceptual(vec3 jab, bool jz) {
+    if (!jz) { vec3 lms=transform(4u,jab); return transform(5u,lms*lms*lms); }
+    jab.x = (jab.x+d0)/(0.44+0.56*(jab.x+d0));
+    vec3 v = transform(4u,jab);
+    vec3 prime = transform(5u,vec3(decodePQ(v.x),decodePQ(v.y),decodePQ(v.z)));
+    float x=(prime.x+0.15*prime.z)/1.15;
+    return vec3(x,(prime.y-0.34*x)/0.66,prime.z);
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*gl_WorkGroupSize.x;
+    if (i >= count) return;
+    uint base=3u*i;
+    vec3 v=vec3(rgb[base],rgb[base+1],rgb[base+2]);
+    if (mode == 1u) {
+        float ach=max(v.x,max(v.y,v.z));
+        if (ach>1e-12) for (int c=0;c<3;++c) v[c]=ach*(1.0-knee((ach-v[c])/ach,0u));
+    } else {
+        bool jz=mode==4u;
+        vec3 jab=perceptual(transform(0u,v),jz);
+        if (k[6]>0.0) jab.x=knee(jab.x/k[7],3u)*k[7];
+        float light=jab.x;
+        if (mode==3u) {
+            const float k3=1.206/1.03;
+            float t=k3*light-0.206;
+            light=0.5*(t+sqrt(max(t*t+0.12*k3*light,0.0)));
+        }
+        float c=length(jab.yz);
+        if(c>0.0) {
+            float limit=chromaLimit(light,atan(jab.z,jab.y),jz);
+            jab.yz *= knee(c/limit,0u)*limit/c;
+        }
+        v=transform(1u,fromPerceptual(jab,jz));
+    }
+    result[base]=v.x; result[base+1]=v.y; result[base+2]=v.z;
+}

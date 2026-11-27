@@ -8,6 +8,8 @@ import type { StockCatalog } from './stocks.ts';
 export interface NewPhotoDefaults {
   newPhotoFilmStock: string;
   newPhotoPrintStock: string;
+  manualPrintStock?: string | null;
+  directScan?: boolean;
 }
 
 export const NEW_PHOTO_DEFAULTS: NewPhotoDefaults = {
@@ -35,7 +37,12 @@ export function newPhotoStocks(catalog: StockCatalog, defaults: NewPhotoDefaults
 
 export function newPhotoSidecar(catalog: StockCatalog, defaults: NewPhotoDefaults): Sidecar {
   const sidecar = newSidecar();
+  const stocks = newPhotoStocks(catalog, defaults);
+  const configuredPaper = stocks.printStock === defaults.newPhotoPrintStock
+    && stocks.printStock !== NEW_PHOTO_DEFAULTS.newPhotoPrintStock ? stocks.printStock : null;
+  const manualPrintStock = defaults.manualPrintStock === undefined ? configuredPaper : defaults.manualPrintStock;
   // Use the editor's stock-pair rules so a preferred reversal film opens as
   // a direct scan on its first render, before any stock picker is touched.
-  return { ...sidecar, params: normalizeStockPair({ ...sidecar.params, ...newPhotoStocks(catalog, defaults) }, catalog) };
+  return { ...sidecar, params: normalizeStockPair({ ...sidecar.params, ...stocks, manualPrintStock,
+    scanFilm: defaults.directScan === true }, catalog) };
 }

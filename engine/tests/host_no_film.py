@@ -1,14 +1,89 @@
 #!/usr/bin/env python3
 """Actual Vulkan host no-film view/export/proof contract, owned fixtures only."""
 import argparse
+import ctypes
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
 import tempfile
+import zlib
 
 from host_smoke import Host, write_png
 from host_proof import good, tiff_pixels
+
+
+def tiff_read_budget(host, root):
+    # IFD0 sits after the entire pixel strip. A metadata query must seek to it.
+    w, h = 1024, 768
+    pixels = bytes([80, 135, 190]) * (w * h)
+    ifd = 8 + len(pixels)
+    fields = [(256,4,1,w), (257,4,1,h), (258,3,3,0), (259,3,1,1), (262,3,1,2),
+              (273,4,1,8), (274,3,1,6), (277,3,1,3), (278,4,1,h), (279,4,1,len(pixels))]
+    fields[2] = (258, 3, 3, ifd + 2 + len(fields) * 12 + 4)
+    path = root / "late-directory.tif"
+    path.write_bytes(b"II" + struct.pack("<HI", 42, ifd) + pixels + struct.pack("<H", len(fields)) +
+                     b"".join(struct.pack("<HHII", *field) for field in fields) + struct.pack("<I3H", 0, 8, 8, 8))
+    def read_count():
+        if os.name != "nt":
+            return 0
+        counters = (ctypes.c_uint64 * 6)()
+        assert ctypes.windll.kernel32.GetProcessIoCounters(ctypes.c_void_p(int(host.p._handle)), ctypes.byref(counters))
+        return counters[3]
+    reads = {}
+    for method in ("probe", "thumbnail", "open"):
+        before = read_count()
+        result, _ = good(host, method, {"path": str(path), **({"long_edge": 128} if method == "thumbnail" else {})})
+        reads[method] = read_count() - before
+        if method == "thumbnail":
+            assert (result["image"]["width"], result["image"]["height"]) == (96, 128)
+        else:
+            assert (result["width"], result["height"]) == (h, w), (method, result)
+        if method == "open":
+            good(host, "close", {"session": result["session"]})
+    if os.name == "nt":
+        assert reads["probe"] < 65536, reads
+        assert max(reads["open"], reads["thumbnail"]) < path.stat().st_size + 1024**2, reads
+
+
+def png_colour_chunks(host, root):
+    def chunk(tag, value):
+        return struct.pack(">I", len(value)) + tag + value + struct.pack(">I", zlib.crc32(tag + value))
+
+    samples = [(48, 48, 48), (128, 128, 128), (50, 120, 185)]
+    def surfaces(name, depth, tags):
+        source = root / (name + ".png")
+        row = b"".join((bytes(rgb) if depth == 8 else struct.pack(">3H", *(v * 257 for v in rgb))) * 12
+                       for rgb in samples)
+        source.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 36, 16, depth, 2, 0, 0, 0))
+                           + b"".join(chunk(tag, value) for tag, value in tags)
+                           + chunk(b"IDAT", zlib.compress((b"\0" + row) * 16)) + chunk(b"IEND", b""))
+        _, thumb = good(host, "thumbnail", {"path": str(source), "long_edge": 36})
+        sid = good(host, "open", {"path": str(source)})[0]["session"]
+        try:
+            _, view = good(host, "render_source", {"session": sid, "display": "srgb", "long_edge": 36})
+            target = root / (name + ".tif")
+            good(host, "export_frame", {"session": sid, "source_path": str(source), "path": str(target),
+                                        "format": "tiff8", "color_space": "sRGB", "no_film": True})
+            return [[tuple(data[(8 * 36 + x) * channels: (8 * 36 + x) * channels + 3]) for x in (6, 18, 30)]
+                    for data, channels in ((thumb, 4), (view, 4), (tiff_pixels(target), 3))]
+        finally:
+            good(host, "close", {"session": sid})
+
+    srgb = [(b"gAMA", struct.pack(">I", 45455)), (b"sRGB", b"\0")]
+    reference = surfaces("standard-8", 8, srgb)
+    deep = surfaces("standard-16", 16, srgb)
+    assert deep == reference, (deep, reference)
+    assert all(surface[1] == (128, 128, 128) for surface in reference)
+    assert surfaces("untagged-16", 16, []) == reference
+    linear = [(b"gAMA", struct.pack(">I", 100000))]
+    assert all(abs(surface[1][0] - 188) <= 1 for surface in surfaces("linear", 16, linear))
+    # Display P3 primaries change a saturated patch even with the same transfer.
+    p3 = (b"cHRM", struct.pack(">8I", 31270,32900,68000,32000,26500,69000,15000,6000))
+    chroma = surfaces("p3", 8, [p3])
+    assert all(abs(surface[2][0] - base[2][0]) > 8 for surface, base in zip(chroma, reference))
+    assert all(abs(surface[1][0] - 188) <= 1 for surface in surfaces("linear-p3", 16, [p3, *linear]))
 
 
 def exercise(host, root):
@@ -157,6 +232,8 @@ def main():
     host = Host([args.host, "--resources", args.resources])
     try:
         with tempfile.TemporaryDirectory(prefix="spektralab-no-film-") as tmp:
+            png_colour_chunks(host, Path(tmp))
+            tiff_read_budget(host, Path(tmp))
             exercise(host, Path(tmp))
             for raw in args.raw:
                 exercise_raw(host, Path(tmp), raw)

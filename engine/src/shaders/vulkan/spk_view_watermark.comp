@@ -1,0 +1,21 @@
+#version 450
+layout(local_size_x=256) in;
+layout(set=0,binding=0,std430) readonly buffer Source { float v[]; } src;
+layout(set=0,binding=1,std430) readonly buffer Mark { float v[]; } mark;
+layout(set=0,binding=2,std430) readonly buffer Params { float v[]; } p;
+layout(set=0,binding=3,std430) buffer Destination { float v[]; } dst;
+vec4 pixel(ivec2 at) {
+    ivec2 size=ivec2(p.v[2],p.v[3]);
+    if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,size)))return vec4(0);
+    uint i=4u*(uint(at.y)*uint(size.x)+uint(at.x));
+    vec4 v=vec4(mark.v[i],mark.v[i+1],mark.v[i+2],mark.v[i+3]);
+    return vec4(v.rgb*v.a,v.a);
+}
+void main() {
+    uint i=(gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x + gl_GlobalInvocationID.x),w=uint(p.v[0]),h=uint(p.v[1]);if(i>=w*h)return;
+    vec2 d=vec2(float(i%w)+.5,float(i/w)+.5)-vec2(p.v[4]*w,p.v[5]*h);
+    vec2 uv=vec2(p.v[8]*d.x+p.v[9]*d.y,-p.v[9]*d.x+p.v[8]*d.y)/(p.v[6]*w)*p.v[2]+vec2(p.v[2],p.v[3])*.5-.5;
+    ivec2 a=ivec2(floor(uv));vec2 f=fract(uv);
+    vec4 overlay=mix(mix(pixel(a),pixel(a+ivec2(1,0)),f.x),mix(pixel(a+ivec2(0,1)),pixel(a+ivec2(1,1)),f.x),f.y)*p.v[7];
+    for(uint c=0;c<3;++c)dst.v[3u*i+c]=src.v[3u*i+c]*(1-overlay.a)+overlay[c];
+}

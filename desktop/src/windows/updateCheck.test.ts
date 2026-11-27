@@ -1,16 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkWindowsUpdate, RELEASE_API, selectWindowsRelease } from './updateCheck';
-const root = 'https://github.com/JamesQiu2005/SpektraLab/releases';
-const release = (tag = 'spektralab-v1.3.3', name = 'SpektraLab-windows-x64.zip') => ({ tag_name: tag,
+const root = 'https://github.com/virtual42/spektralab-win/releases';
+const release = (tag = 'spektralab-v1.3.3', name = `SpektraLab-${tag.replace(/^spektralab-(?:windows-)?v/, '').replace(/-windows$/, '')}-windows-x64-classic-portable.zip`) => ({ tag_name: tag,
   html_url: `${root}/tag/${tag}`, draft: false, prerelease: false,
   assets: [{ name, browser_download_url: `${root}/download/${tag}/${name}`, size: 1234, state: 'uploaded' }] });
 
 describe('Windows release identification', () => {
-  const windows = (v: string, draft = false) => ({ ...release('spektralab-windows-v' + v,
-    'SpektraLab-' + v + '-windows-x64-setup.exe'), prerelease: v.includes('-'), draft });
+  const windows = (v: string, draft = false) => ({ ...release('spektralab-windows-v' + v), prerelease: v.includes('-'), draft });
   it('recognizes the installed Windows beta and does not prefer an old mixed Mac release', () => {
     expect(selectWindowsRelease([release('spektralab-v1.3.4'), windows('1.3.4-beta.3')], '1.3.4-beta.3'))
-      .toMatchObject({ kind: 'current', version: '1.3.4-beta.3', asset: 'SpektraLab-1.3.4-beta.3-windows-x64-setup.exe' });
+      .toMatchObject({ kind: 'current', version: '1.3.4-beta.3', asset: 'SpektraLab-1.3.4-beta.3-windows-x64-classic-portable.zip' });
     expect(selectWindowsRelease([release('spektralab-v1.3.4')], '1.3.4-beta.3').kind).toBe('unavailable');
   });
   it('orders prerelease numbers, release candidates and the Windows stable release', () => {
@@ -30,6 +29,21 @@ describe('Windows release identification', () => {
     for (const name of ['SpektraLab-1.3.3.dmg', 'SpektraLab-macos-arm64.zip', 'SpektraLab-windows-arm64.zip',
       'SpektraLab-windows.zip', 'SpektraLab-windows-x64-source.zip', 'source.zip'])
       expect(selectWindowsRelease([release(undefined, name)], '1.3.1').kind).toBe('unavailable');
+  });
+  it('offers only the two portable editions for the tagged version', () => {
+    const tag = 'spektralab-windows-v1.3.4';
+    const stem = 'SpektraLab-1.3.4-windows-x64';
+    for (const name of [stem + '-setup.exe', stem + '.msi', stem + '.7z', stem + '.zip',
+      'SpektraLab-1.3.3-windows-x64-classic-portable.zip']) {
+      expect(selectWindowsRelease([release(tag, name)], '1.3.3').kind).toBe('unavailable');
+    }
+    const full = release(tag, stem + '-classic-offline-portable.zip');
+    const standard = release(tag);
+    expect(selectWindowsRelease([full], '1.3.3')).toMatchObject({ kind: 'available', asset: full.assets[0]!.name });
+    expect(selectWindowsRelease([{ ...full, assets: [...full.assets, ...standard.assets] }], '1.3.3'))
+      .toMatchObject({ asset: standard.assets[0]!.name, url: standard.html_url });
+    const swapped = { ...standard.assets[0]!, browser_download_url: full.assets[0]!.browser_download_url };
+    expect(selectWindowsRelease([{ ...standard, assets: [swapped] }], '1.3.3').kind).toBe('unavailable');
   });
   it('chooses the highest published Windows version, ignoring prerelease and draft assets', () => {
     const result = selectWindowsRelease([release(), release('spektralab-v1.4.0-windows'),

@@ -668,8 +668,14 @@ edit re-develops the negative (`negative_was_cached` is 0 on the next render).
 | `scene_latitude_max_lift` | `…max_lift` | float | `4.0` | 0.25–12 | `L_max`, stops: the smooth bound on the shadow lift |
 
 These are the **resolved** curve, never the UI's pull-backs (RFC-023 §8.3): a
-paper change must not re-render an old edit. With both sides on, a delta whose
-`shadow_knee ≥ highlight_knee` is refused by `spk_set_params`.
+paper change must not re-render an old edit. Each active curve with both rooms
+above zero requires `shadow_knee < highlight_knee`. This includes the B curve
+when `scene_latitude_split > 0`, at open and on an edit. A failed edit preserves
+the previous parameters, pipeline and cached images. Resending a current field
+value preserves cached negatives and prints. A mixed delta reports the layer
+of the changed fields. For an entirely unchanged delta, the compatibility
+field `invalidated` names the requested layer. Integer schema fields accept
+whole numeric values within their range at open and on an edit.
 
 **`spk_scene_latitude(session, request_json, &out_json)`** measures, suggests
 and solves; it never renders and never writes a parameter. Request (every key
@@ -1086,7 +1092,7 @@ the engine draws as vectors (date back, dot faces, DX code, arrows) are filled
 with exact-area coverage since 2026-10-29, as CoreGraphics fills them.
 
 The unmodified overscan regression corpus and product BW/filter/DX corpus
-pass on the RTX 5070 Ti. `host_film_edge.py` separately proves held crop/turn/
+pass on the Windows GPU. `host_film_edge.py` separately proves held crop/turn/
 flip parity against independently cropped input, full canvas dimensions at
 preview tiers, original isolation, cached reprint and atomic invalid-input
 handling. Mac/Metal and Intel runtime parity still require their own runs.
@@ -1130,7 +1136,10 @@ decoded composite. The complete 5×5 patch must fit in the selected hole. Its
 exposure gain is removed before clipping checks and RAW calibration; cached
 half-float pictures retain their own decode calibration. Non-RAW, missing holes,
 gap/edge samples and a mismatched side fail explicitly. Single-source calls
-retain their original `{session,x,y}` contract.
+retain their original `{session,x,y}` contract. For both forms, a valid positive
+illuminant beyond the controls returns the bounded Kelvin and tint together
+with `limited:true`. The host checks this setting against the camera matrix
+before returning it. Unusable samples still fail without changing the decode.
 ## 18. CineStill 800T — the back-reflection halo and `halation_headroom_ev` (2026-10-23, branch `cinestill-800t`)
 
 **`film_stock: "cinestill_800t"`** is a product profile (`engine/resources_product/profiles/`) and
@@ -1211,3 +1220,165 @@ from the decode).
 ### Personal Windows fork integration (2026-10-29)
 
 The integrated host also advertises `hello.view_options: ["no_film"]` and accepts bypass on `render_view`. Unlike the upstream RGBA16 intermediate described above, this fork retains encoded floating-point ProPhoto until post-processing and output, so reducing exposure can recover highlights above 1. This is an intentional precision extension, not a claim of identical upstream bypass pixels. Both `frame_options` and `view_options` are advertised for their respective methods. DI plus `no_film: true` is rejected. The paired tests are `host_no_film.py` (native view/RAW/cache) and `host_no_film_upstream.py` (R4 export/proof).
+
+## 20. Windows global grade additions (Mac alignment batch 1)
+
+These additive fields belong to the desktop host's camelCase `adjustments`
+object, not the film/print `params_schema` or measured material profiles.
+`render_view`, `export_frame`, `render_proof`, and pair-hole post-processing
+share the Vulkan implementation in `pipeline/view_process.cpp`.
+
+| Path under `adjustments` | Range / default | Meaning |
+|---|---|---|
+| `vibrance` | −100…100 / 0 | Saturation weighted toward less saturated colours. |
+| `hsl.{red,orange,yellow,green,aqua,blue,purple,magenta}.{hue,saturation,luminance}` | −100…100 / 0 | Eight smooth colour bands; hue maps to ±30°, saturation to a gain of 0…2, luminance to a chroma-weighted gain of 0.5…1.5. |
+| `channelMixer.{red,green,blue}.{red,green,blue}` | −100…100 / 0 | Output row, input column; percentage offsets from the identity matrix. |
+| `curves.parametric.{rgb,luma,red,green,blue}.{shadows,darks,lights,highlights}` | −100…100 / 0 | Four regional offsets, interpolated monotonically with fixed endpoints. |
+| `curves.parametric.<channel>.{shadowSplit,midtoneSplit,highlightSplit}` | defaults 0.25 / 0.5 / 0.75 | Ordered normalized boundaries with at least 0.05 between boundaries and endpoints. |
+
+Processing order: existing white balance and light controls → saturation →
+vibrance → HSL → channel mixer → colour balance → curves → vignette.
+Each curve table composes `point(parametric(x))`; both modes remain saved.
+`enabled:false` bypasses the entire grade. Missing additions are neutral;
+neutral colour operations and parametric composition take the old path.
+The host rejects non-object blocks, out-of-range numbers and unordered splits.
+
+Formula/parameter reference: Mac 2.4.1 `f61769b`, `Adjustments.swift`,
+`CurveMath.swift`, `Layer2Kernel.swift`. Windows retains encoded ProPhoto RGB
+for post-processing and its existing output transform. The newer Mac working
+space differs; this is feature/parameter alignment, not identical full-image
+output across platforms. Use the matched desktop/host/resources from the same
+portable build; older hosts do not implement these additions.
+
+Validation: `gpu_vulkan_view` covers neutral compatibility, analytic colour
+cases, curve activation, invalid requests and graded export/proof pixels;
+`desktop/src/export/realhost.test.ts` covers the real native cache and file path.
+The CPU and WebGL paths are checked independently in the desktop tests.
+
+## Windows optical alignment (Mac reference 2.4.1)
+
+The Windows host adds the following native `shoot` fields. Defaults are bypasses; the existing film/paper profile arrays and existing colour-film grain multipliers are unchanged.
+
+| Wire field | Type / bounds | Default |
+|---|---|---|
+| `diffusion_filter_active` | bool | false |
+| `diffusion_filter_family` | `black_pro_mist`, `pro_mist`, `glimmerglass`, `cinebloom` | `black_pro_mist` |
+| `diffusion_filter_strength` | float 0…2 | 0.5 |
+| `diffusion_filter_spatial_scale` | float 0.25…4 | 1 |
+| `diffusion_filter_halo_warmth` | float −1.5…1.5 | 0 |
+| `diffusion_filter_{core,halo,bloom}_intensity` | float 0…4 | 1 |
+| `diffusion_filter_{core,halo,bloom}_size` | float 0.25…4 | 1 |
+| `leak_kind` | `off`, `auto`, `band`, `wash`, `spot` | `off` |
+| `leak_amount` / `leak_edge` | float 0…4 | 1 / 0 |
+| `leak_rate` | float 0…1 | 1 |
+| `leak_front` | float −1…1 (−1 selects seeded camera value) | −1 |
+| `leak_seed` | int 0…2147483647 | 0 |
+| `overscan_perforation` | `none`, `ks65` (120 only) | `none` |
+| `date_imprint_data_placement` | `gap`, `perfs` | `gap` |
+| `date_imprint_data_leader` | string, pipe-separated leader fields | empty |
+
+`overscan_format` additionally accepts `135_sprocket`, `8_super`, `16_super`, `35_4perf`, `65_5perf`, `65_15perf`. The format's physical gate constrains source framing. Cine formats do not print still-film edge marks or a date back. The existing date exposure default remains 3.5 EV for Windows document compatibility; the date mask now includes the upstream base-scatter glow.
+
+### Windows photographic simulation controls
+
+The camera and enlarger both sample the radial optical point spread function from spektrafilm. The camera filter acts on exposed film light after highlight reconstruction. The enlarger filter acts on linear paper exposure before development. Vulkan applies reflect-padded, per-channel FFT convolution. A source or print stripe sees the same optical neighbours as a whole-frame render.
+
+| Wire field | Values | Layer and default |
+|---|---|---|
+| `rgb_to_raw_method` | `hanatos2025`, `mallett2019` | shoot, `hanatos2025` |
+| `input_gamut_active` | boolean | shoot, `true`, enables compression before Hanatos reconstruction |
+| `input_gamut_algorithm` | `xy`, `oklch` | shoot, `xy`, used by Hanatos |
+| `output_gamut_algorithm` | `off`, `aces_rgc`, `oklch`, `oklrab`, `jzazbz`, `cam16ucs` | print, `cam16ucs` |
+| `enlarger_diffusion_filter_*` | Same suffixes, families and ranges as the camera filter above | print, same defaults |
+| `print_morph_active` | boolean | print, false |
+| `print_gamma_factor`, `print_gamma_factor_{fast,slow,red,green,blue}` | positive real | print, 1 |
+| `print_developer_exhaustion` | 0…1 | print, 0 |
+| `scanner_black_correction`, `scanner_white_correction` | independent booleans | print, false. On direct positive scans the endpoints also change exposure and invalidate the cached negative. |
+
+The physical material curves remain the baseline for scan endpoint calibration. Per-photo paper adjustments change the working development curves. [Reference pipeline](https://github.com/andreavolpato/spektrafilm/tree/3bb2c2d2801ff68b92019cf1dbcbb133d60832bc/src/spektrafilm/runtime)
+
+Leaks and edge burn add light before film development and halation. They also work without overscan. A nonzero `leak_seed` changes only the leak realization; zero retains the camera/frame seed convention. Four added Portra NC/VC profiles and `neutral_print_filters_colour.json` are unchanged copies from `f61769b`; colour neutral packs add missing rows and cannot replace existing stock rows. New-stock grain factors follow that reference, while existing colour-film calibration remains unchanged pending a separate output-model comparison.
+
+Windows `adjustments.watermarks` is an ordered array of at most 16 records: `id`, `name`, `path`, `enabled`, `stage` (`base` or `post`), `x`, `y`, `scale`, `rotation`, `opacity`. Coordinates are normalized frame positions; width is a fraction of frame width; rotation is clockwise degrees. Bounds: x/y −1…2, scale 0.001…4, rotation −360…360, opacity 0…1. PNG is interpreted as sRGB with straight alpha and converted to encoded ProPhoto RGB before composition. `base` runs before the global grade on the source frame; `post` runs after grading and output geometry, before output resize and colour conversion. Array order is stacking order. Missing enabled assets fail the render/export visibly; disabled layers need no asset. Layer enablement is independent of the global grade enable switch. Cineon negative export retains its existing no-Post-Dev contract.
+
+The desktop copies imported PNGs into its app-owned Watermarks store using a content hash. The managed library is local; removing an entry does not delete an asset that another photo may reference. Input limit: 32 MB, 4096 pixels per side and 4 megapixels. The PNG and its original file are never uploaded by this operation.
+# Windows local editing additions (uncommitted alignment work)
+
+The Windows transport additionally accepts the following SHOOT fields. Their
+empty/zero defaults preserve an old document's graph. They do not alter material
+profile data.
+
+| Wire name | Value | Meaning |
+|---|---|---|
+| `scene_curve` | string, default `""` | Five comma-separated float rows, RGB/luma/R/G/B, at least 2 and at most 4096 samples per row; finite 0…1 samples. Both axes span −8…+8 EV around metered 0.184 grey. UI sends 129 samples per row. Applied after Scene Latitude and scene masks, before spectral upsampling, with film exposure compensation included in the table's input axis. Empty is a structural bypass. |
+| `local_scene_masks` | JSON array encoded as string, default `""` | An ordered list with no fixed layer count, in the Windows local-mask shape below. Applied after the global scene placement and before the scene curve; excluded from metering. Exposure offsets add in stops. Local highlights and shadows shape exposure by input luminance relative to 18% grey. Optional layer `amount` scales all local adjustments from 0 to 200 percent (default 100), including white-balance offsets in the Mac CAT16/Planckian working-light filter. The desktop input is linear ProPhoto RGB. |
+| `geometry_vertical`, `geometry_horizontal` | number −30…30, default 0 | Camera-axis perspective angles, before negative framing. Recentered and scaled to the largest valid rectangle, matching `Keystone.make` in the pinned Mac reference. |
+
+For normalized negative and print crops, a rotated crop can have an unrotated
+bounding rectangle outside the unit square. The engine validates the transformed
+corners in the source aspect, with a tolerance for floating-point edge contact.
+A translated axis-aligned crop that extends beyond the image is rejected.
+
+A local-mask layer contains `id`, `name`, `on`, `opacity` (0…1), `invert`,
+`feather` (0…0.2 of the source long edge), `madeOn.lensCorrection`, `parts`,
+and `deltas`. A part has `kind` (`linear`, `radial`, `brush`), `join` (`add`,
+`subtract`, `intersect`), `on`, normalized source `points`, `radius`
+(0.001…0.5 long-edge units), `hardness` and `flow` (0…1). A radial uses its
+first point as centre and its last as ellipse extents. A brush part holds its
+first continuous stroke in its own fields. Optional ordered `additionalStrokes`
+carry separate paths or baked coverage, per-stroke radius, hardness, flow and
+an optional `erase` flag. Each stroke starts at its own first point. Painting
+builds coverage to the stroke's density limit. Erasing removes coverage only
+from this brush, before folding the complete component with its siblings. Parts fold as `m+c-m*c`, `m*(1-c)`, and `m*c`; feather, inversion
+and opacity follow. Limits: 256 parts per layer, 8192 points per part and
+262144 serialized primitive floats per stage. Unknown kinds are refused.
+
+The scene controls are exposure (−8…8 EV), temperature and tint (−100…100).
+Finished masks additionally carry contrast, brightness, highlights, shadows,
+blackPoint, whitePoint, saturation and vibrance offsets. Finished offsets are
+summed into the existing global controls before that grade runs once, not
+sequential image blending. Disabled, zero-opacity and zero-offset layers bypass.
+Windows bakes a fixed 1024-pixel-long-edge source mask on Vulkan and bilinearly
+samples that same plane at all output sizes. Stored vectors remain editable.
+The source maps include negative crop/rotation/flips/perspective and the film gate;
+coverage outside the source/gate is zero, including for inverted layers.
+
+
+## Windows display diagnostics and HDR boundary
+
+The existing `spk_scene_latitude` request accepts `include_curve_histogram`.
+Its optional `scene.curve_histogram` contains 64-bin luma/red/green/blue
+probability arrays over [-8,+8] EV, after actual scene controls and curves.
+These diagnostics do not replace the raw scene statistic used for latitude
+fitting or the neutral material probe. See the Windows host protocol for
+source-sampling and cache semantics.
+
+Windows `spk::view::hdr_curve` derives Family-A Ks/rho tables from a live,
+scene-neutralized 1024-sample medium ramp; it does not load or rewrite measured
+material data. HDR headroom, gamut checking, gain-map encoding and the native
+scRGB viewer are view/host operations rather than persistent film parameters.
+The Windows HDR result is not Mac's slide-specific `scan_hdr` pipeline.
+The exact local wire extensions are documented in
+[HOST-PROTOCOL](desktop/HOST-PROTOCOL.md#windows-libraryplatform-alignment-extensions).
+
+## Windows darkroom mask payload
+
+An active scene layer may carry `grade.inputNoise` in 0–100. The host filters scene-linear input using the baked source-space mask before generating film grain. A raster part accepts either the original numeric `values` plane or a standard base64 `bytes` plane of exactly width × height unsigned grey samples. Each axis is bounded at 768. Source-space bounds use two points. Linear components may specify `transition` (0.01–2, default 1), radial components `angle` in degrees (default 0). Existing layer opacity, inversion, feather, combination and control defaults still apply. The editor retains selection recipes and embedded depth maps in the sidecar. Only raster results and rendering fields are needed for scene rendering.
+
+### Windows batch overwrite protection
+
+Windows batch file writes (`export_frame` and `export_cineon`) accept the optional
+`protected_sources` array of input paths. The host checks filesystem identity,
+variant originals and pair inputs before replacing an existing destination. Clients
+can check `hello.frame_options` for `protected-sources`. See the batch overwrite
+contract in `desktop/HOST-PROTOCOL.md`.
+
+### Windows point color and mask display geometry
+
+Finished-view grades on the full frame or a mask support up to eight HSL point-color swatches. Per-swatch widths, shifts, legacy sample handling, the source-coordinate matrix returned by `render_view`, and mask adjustment strength are specified in [the desktop host protocol](desktop/HOST-PROTOCOL.md). The same grade travels through soft proof, single and batch image export.
+
+### Windows interactive recognition and stock comparison
+
+The Windows desktop can set its preview workload using the optional host control `set_preview_workload`. This controls decoder concurrency and scheduling for interactive work. Film and paper parameters, cache identities, and export resolution are independent of this control. See [the desktop host protocol](desktop/HOST-PROTOCOL.md).
+
+The Windows host's `segment_source` and `smart_mask` requests return on completion. Their progress stages and cancellation are defined in `desktop/HOST-PROTOCOL.md`. The Windows `open.preview_of` option creates a bounded, independent stock-comparison session. The source session retains its own resolution. Saved adjustment groups can carry `disabledGroups` in the desktop document. The desktop projects disabled controls to neutral values for display, proof and export. A temporary compare gesture affects the display only.

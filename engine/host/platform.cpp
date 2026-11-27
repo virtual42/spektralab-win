@@ -1,4 +1,5 @@
 #include "platform.hpp"
+#include "../src/core/preview_workload.hpp"
 
 #include <atomic>
 #include <thread>
@@ -25,6 +26,22 @@ std::filesystem::path utf8_path(const std::string& utf8) {
 std::string path_utf8(const std::filesystem::path& path) {
     const std::u8string u = path.u8string();
     return std::string(u.begin(), u.end());
+}
+
+std::filesystem::path absolute_native_path(const std::filesystem::path& path) {
+#ifdef _WIN32
+    // The loader and ORT accept verbatim UTF-16 paths. MinGW's absolute()
+    // must not reinterpret an existing device/UNC namespace.
+    const auto input = std::filesystem::path(path).make_preferred().native();
+    if (input.starts_with(L"\\\\?\\") || input.starts_with(L"\\\\.\\")) return input;
+    auto absolute = std::filesystem::absolute(input).lexically_normal().make_preferred();
+    const auto& name = absolute.native();
+    if (name.size() < MAX_PATH) return absolute;
+    if (name.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + name.substr(2);
+    return L"\\\\?\\" + name;
+#else
+    return std::filesystem::absolute(path);
+#endif
 }
 
 void set_binary_stdio() {
@@ -103,8 +120,11 @@ bool write_file_atomic(const std::filesystem::path& path,
 #ifdef _WIN32
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
     if (!MoveFileExW(partial.c_str(), path.c_str(), flags)) {
+        const DWORD reason = GetLastError();
         fs::remove(partial, ec);
-        error = "rename into place failed (" + std::to_string(GetLastError()) + "): " + path_utf8(path);
+        if (!overwrite && (reason == ERROR_ALREADY_EXISTS || reason == ERROR_FILE_EXISTS))
+            error = "destination exists: " + path_utf8(path);
+        else error = "rename into place failed (" + std::to_string(reason) + "): " + path_utf8(path);
         return false;
     }
 #else
@@ -142,7 +162,7 @@ bool write_file_atomic(const std::filesystem::path& path,
 
 unsigned hardware_threads() {
     const unsigned n = std::thread::hardware_concurrency();
-    return n ? n : 4;
+    return spk::PreviewWorkload::workers(n ? n : 4);
 }
 
 std::vector<std::string> utf8_args(int argc, char** argv) {

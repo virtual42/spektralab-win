@@ -587,8 +587,10 @@ static bool tiff_prefix(uint32_t w, uint32_t h, uint32_t bits, const std::vector
     ifd.shorts(277, {3});
     ifd.longs(278, {rows_per_strip});
     ifd.longs(279, counts);
-    ifd.rational(282, 72, 1);
-    ifd.rational(283, 72, 1);
+    const bool density = exif_fields_in && exif_fields_in->resolution_dpi >= 36 && exif_fields_in->resolution_dpi <= 1200;
+    const uint32_t numerator = density ? uint32_t(std::round(exif_fields_in->resolution_dpi * 1000)) : 72;
+    ifd.rational(282, numerator, density ? 1000 : 1);
+    ifd.rational(283, numerator, density ? 1000 : 1);
     ifd.shorts(284, {1});
     ifd.shorts(296, {2});
     ifd0_fields(ifd, exif_fields_in);

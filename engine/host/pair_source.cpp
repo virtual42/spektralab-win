@@ -1,3 +1,4 @@
+#include "core/projective.hpp"
 #include "pair_source.hpp"
 #include "platform.hpp"
 #include <algorithm>
@@ -32,20 +33,37 @@ int turn(const Json& object) {
 }
 struct Geometry {
     double x = 0, y = 0, width = 1, height = 1, angle = 0;
+    double vertical=0,horizontal=0;std::unique_ptr<Geometry> final;
     int turns = 0; bool flip_h = false, flip_v = false;
-    explicit Geometry(const Json& j) {
+    explicit Geometry(const Json& j,int depth=0) {
         if (!j.is_null() && !j.is_object()) throw std::invalid_argument("pair: geometry must be an object");
         const auto& c = j.at("crop");
-        x = number(c, "x", 0, 0, 1); y = number(c, "y", 0, 0, 1);
-        width = number(c, "width", 1, 1e-9, 1); height = number(c, "height", 1, 1e-9, 1);
-        if (x + width > 1.000001 || y + height > 1.000001) throw std::invalid_argument("pair: crop outside source");
+        x = number(c, "x", 0, -.5, 1); y = number(c, "y", 0, -.5, 1);
+        width = number(c, "width", 1, 1e-9, 1.415); height = number(c, "height", 1, 1e-9, 1.415);
         angle = number(j, "angle", 0, -45, 45) * 3.14159265358979323846 / 180;
         turns = turn(j); flip_h = flag(j, "flipH"); flip_v = flag(j, "flipV");
+        vertical=number(j,"vertical",0,-30,30);horizontal=number(j,"horizontal",0,-30,30);
+        if(j.at("printCrop").is_object()){if(depth)throw std::invalid_argument("pair: nested final crop");final=std::make_unique<Geometry>(j.at("printCrop"),1);}
     }
     std::array<double, 2> size(uint32_t w, uint32_t h) const {
+        if (!spk::projective::fits_crop(x,y,width,height,angle*180./3.14159265358979323846,vertical,horizontal,w,h))
+            throw std::invalid_argument("pair: crop outside source");
         std::array<double, 2> result{std::max(1., std::round(w * width)), std::max(1., std::round(h * height))};
         if (turns % 2) std::swap(result[0], result[1]);
-        return result;
+        return final?final->size(uint32_t(result[0]),uint32_t(result[1])):result;
+    }
+    spk::projective::Matrix map(uint32_t w,uint32_t h) const {
+        const auto point=[&](double u,double v){
+            if(flip_h)u=1-u;if(flip_v)v=1-v;
+            const double a=u,b=v;if(turns==1){u=b;v=1-a;}else if(turns==2){u=1-a;v=1-b;}else if(turns==3){u=1-b;v=a;}
+            const double px=(u-.5)*width*w,py=(v-.5)*height*h,ca=std::cos(angle),sa=std::sin(angle);
+            return std::array<double,2>{x+width/2+(px*ca-py*sa)/w,y+height/2+(px*sa+py*ca)/h};
+        };
+        const auto o=point(0,0),a=point(1,0),b=point(0,1);
+        spk::projective::Matrix m{a[0]-o[0],b[0]-o[0],o[0],a[1]-o[1],b[1]-o[1],o[1],0,0,1};
+        m=spk::projective::multiply(spk::projective::keystone(vertical,horizontal,w,h),m);
+        if(final){uint32_t fw=std::max(1u,uint32_t(std::round(w*width))),fh=std::max(1u,uint32_t(std::round(h*height)));if(turns%2)std::swap(fw,fh);m=spk::projective::multiply(m,final->map(fw,fh));}
+        return m;
     }
 };
 std::array<double, 2> unturn(double x, double y, int turns) {
@@ -64,7 +82,10 @@ std::array<double, 4> placement(const Json& p, double w, double h, double aspect
 }
 void validate(const Json& pair) {
     if (!pair.is_object()) throw std::invalid_argument("pair must be an object");
-    if (number(pair, "schemaVersion", 1, 1, 1) != 1) throw std::invalid_argument("pair: unsupported schema");
+    const bool overlay=pair.at("kind").as_string()=="doubleExposure";
+    const double version=number(pair,"schemaVersion",1,1,2);
+    if((overlay&&version!=2)||(!overlay&&version!=1)||(!pair.at("kind").is_null()&&!overlay))throw std::invalid_argument("pair: unsupported schema");
+    if(overlay){number(pair,"mix",.5,0,1);number(pair,"aspect",1.5,.1,10);}
     number(pair, "spacingMM", 1, .5, 2); flag(pair, "turned"); flag(pair, "onStrip");
     for (const char* side : sides) {
         const auto& hole = pair.at(side); if (hole.is_null()) continue;
@@ -72,7 +93,7 @@ void validate(const Json& pair) {
             throw std::invalid_argument("pair: hole needs a photograph path");
         auto extension = utf8_path(hole.at("path").as_string()).extension().wstring();
         std::transform(extension.begin(), extension.end(), extension.begin(), ::towlower);
-        if (extension == L".spektrapair") throw std::invalid_argument("pair: nested pair sources are not supported");
+        if (extension == L".spektrapair" || extension == L".spektradouble") throw std::invalid_argument("pair: nested pair sources are not supported");
         Geometry geometry(hole.at("geometry"));
         const auto& p = hole.at("placement"); turn(p); placement(p, 24, 18, .75);
         number(hole, "exposureEV", 0, -5, 5); flag(hole, "autoExposure", true);
@@ -135,7 +156,7 @@ float bilinear(const FloatImage& src, double u, double v, unsigned channel) {
 
 PairSource::Description PairSource::describe(const Json& pair) {
     validate(pair); Description d;
-    const bool turned = flag(pair, "turned"); const double aspect = turned ? 4./3 : 3./4;
+    const bool overlay=pair.at("kind").as_string()=="doubleExposure", turned = !overlay&&flag(pair, "turned"); const double aspect = overlay?number(pair,"aspect",1.5,.1,10):turned ? 4./3 : 3./4;
     double across = std::numeric_limits<double>::infinity(), longest = 0;
     for (size_t i = 0; i < 2; ++i) {
         const auto& hole = pair.at(sides[i]); if (hole.is_null()) continue;
@@ -148,13 +169,14 @@ PairSource::Description PairSource::describe(const Json& pair) {
         across = std::min(across, turned ? cut[2] : cut[3]);
     }
     if (!std::isfinite(across)) across = 2400;
-    if (longest > 0) across = std::min(across, longest / (37./24));
+    if (!overlay && longest > 0) across = std::min(across, longest / (37./24));
     const uint32_t a = std::max(8u, uint32_t(std::floor(across)));
     const uint32_t along = std::max(6u, uint32_t(std::lround(a * 18./24)));
     const double spacing = flag(pair, "onStrip") ? 1 : number(pair, "spacingMM", 1, .5, 2);
     d.advance = uint32_t(std::lround(along * (18 + spacing) / 18));
     d.hole_width = turned ? a : along; d.hole_height = turned ? along : a;
     d.width = d.hole_width + (turned ? 0 : d.advance); d.height = d.hole_height + (turned ? d.advance : 0);
+    if(overlay){d.advance=0;d.hole_height=a;d.hole_width=std::max(1u,uint32_t(std::lround(a*aspect)));d.width=d.hole_width;d.height=d.hole_height;}
     for (size_t i = 0; i < 2; ++i) {
         Json r = Json::object(); r.set("x", Json(turned ? 0. : double(i*d.advance)/d.width));
         r.set("y", Json(turned ? double(i*d.advance)/d.height : 0.));
@@ -179,6 +201,7 @@ Json PairSource::carry_meter_readings(const Json& pair, const Json& params, cons
 std::string PairSource::signature(const Json& input, const Json& params, const Json& prior) {
     const Json pair=carry_meter_readings(input,params,prior);
     validate(pair); Json key = Json::object();
+    for(const char* name:{"kind","mix","aspect"})key.set(name,pair.at(name));
     key.set("turned", Json(flag(pair,"turned")));
     key.set("spacing", Json(flag(pair,"onStrip") ? 1. : number(pair,"spacingMM",1,.5,2)));
     for (const char* side : sides) {
@@ -198,12 +221,12 @@ size_t PairSource::cached_bytes() const {
 bool PairSource::compose(const Json& pair, const Json& params, FloatImage& out, Description& d,
                           std::array<std::optional<double>,2>& metered, const Decode& decode,
                           const Meter& meter, const Checkpoint& checkpoint, std::string& error, uint32_t max_edge) {
-    d = describe(pair); const bool turned = flag(pair,"turned"); const double aspect = turned ? 4./3 : 3./4;
+    d = describe(pair); const bool overlay=pair.at("kind").as_string()=="doubleExposure", turned = !overlay&&flag(pair,"turned"); const double aspect = overlay?number(pair,"aspect",1.5,.1,10):turned ? 4./3 : 3./4;
     if (max_edge && std::max(d.width,d.height)>max_edge) {
         const double scale=double(max_edge)/std::max(d.width,d.height);
         d.hole_width=std::max(1u,uint32_t(std::lround(d.hole_width*scale)));
         d.hole_height=std::max(1u,uint32_t(std::lround(d.hole_height*scale)));
-        d.advance=std::max(1u,uint32_t(std::lround(d.advance*scale)));
+        d.advance=overlay?0:std::max(1u,uint32_t(std::lround(d.advance*scale)));
         d.width=d.hole_width+(turned?0:d.advance);d.height=d.hole_height+(turned?d.advance:0);
     }
     if (uint64_t(d.width)*d.height > 128000000ull) { error = "pair exceeds the 128 MP source memory limit"; return false; }
@@ -230,11 +253,17 @@ bool PairSource::compose(const Json& pair, const Json& params, FloatImage& out, 
             picture->probe=probe; picture->raw_metadata=source.raw_metadata;
             picture->rgb.resize(size_t(d.hole_width)*d.hole_height*3);
             const double ca=std::cos(geom.angle),sa=std::sin(geom.angle);
+            const auto mapping=geom.map(source.width,source.height);
             for(uint32_t y=0;y<d.hole_height;++y) {
                 if(!(y%64))checkpoint();
                 for(uint32_t x=0;x<d.hole_width;++x) {
                     auto uv=unturn((cut[0]+(x+.5)/d.hole_width*cut[2])/framed[0],
                                    (cut[1]+(y+.5)/d.hole_height*cut[3])/framed[1],turns);
+                    if(geom.vertical||geom.horizontal||geom.final){
+                        const auto mapped=spk::projective::apply(mapping,uv[0],uv[1]);
+                        for(unsigned c=0;c<3;++c)picture->rgb[(size_t(y)*d.hole_width+x)*3+c]=half(bilinear(source,mapped[0]/mapped[2],mapped[1]/mapped[2],c));
+                        continue;
+                    }
                     if(geom.flip_h)uv[0]=1-uv[0]; if(geom.flip_v)uv[1]=1-uv[1]; uv=unturn(uv[0],uv[1],geom.turns);
                     const double px=(uv[0]-.5)*geom.width*source.width,py=(uv[1]-.5)*geom.height*source.height;
                     const double u=geom.x+geom.width/2+(px*ca-py*sa)/source.width;
@@ -279,13 +308,13 @@ bool PairSource::compose(const Json& pair, const Json& params, FloatImage& out, 
             if(meters_.size()>=16)meters_.erase(meters_.begin());meters_[reading_key]=measured;
             metered[side]=measured;ev+=measured;
         }
-        const float gain=float(std::exp2(ev));const uint32_t ox=turned?0:uint32_t(side)*d.advance,oy=turned?uint32_t(side)*d.advance:0;
+        const float gain=float(std::exp2(ev)*(overlay?(side?number(pair,"mix",.5,0,1):1-number(pair,"mix",.5,0,1)):1));const uint32_t ox=turned?0:uint32_t(side)*d.advance,oy=turned?uint32_t(side)*d.advance:0;
         if (!std::isfinite(gain)) { error="pair exposure is outside the finite float range"; return false; }
         d.gains[side]=gain;
         for(uint32_t y=0;y<picture->height;++y) {
             if(!(y%64))checkpoint();
             for(uint32_t x=0;x<picture->width;++x)for(unsigned c=0;c<3;++c)
-                result.rgb[(size_t(y+oy)*d.width+x+ox)*3+c]=from_half(picture->rgb[(size_t(y)*picture->width+x)*3+c])*gain;
+                result.rgb[(size_t(y+oy)*d.width+x+ox)*3+c]+=from_half(picture->rgb[(size_t(y)*picture->width+x)*3+c])*gain;
         }
     }
     out=std::move(result);return true;

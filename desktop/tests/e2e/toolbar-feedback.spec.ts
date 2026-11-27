@@ -63,8 +63,10 @@ for (const layout of layouts) {
     });
     expect.soft(zoomText.lines, 'zoom percentage remains on one line').toBe(1);
     expect.soft(zoomText.fits, 'zoom percentage stays inside its pill').toBe(true);
+    await page.getByTestId('compose-button').click();
     await expect.soft(page.getByTestId('make-pair')).toHaveText(layout.chinese ? '双图拼接' : 'Pair photos');
     await expect.soft(page.getByTestId('make-pair')).toHaveAttribute('title', layout.chinese ? /两张/ : /two/i);
+    await page.keyboard.press('Escape');
 
     const covers = page.locator('[role="listbox"] img.cover');
     await expect.poll(() => covers.evaluateAll((images) => images.length > 1 && images.every((image) => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);

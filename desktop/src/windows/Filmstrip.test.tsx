@@ -1,3 +1,4 @@
+import type * as I18nModule from '../i18n';
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -8,12 +9,13 @@ const fake = vi.hoisted(() => ({ thumbnail: vi.fn(), url: vi.fn(), removeFrames:
 vi.mock('../host/client', () => ({ host: () => ({ thumbnail: fake.thumbnail }) }));
 vi.mock('../state/frames', () => ({ rgbaToURL: fake.url }));
 vi.mock('../state/session', () => ({
+  importPreviews: { setVisiblePaths: vi.fn() },
   click: vi.fn(), moveFrame: vi.fn(), saveFrameOrder: vi.fn(), selectRelative: vi.fn(), removeFrames: fake.removeFrames,
   sessionStore: { getState: () => fake.state },
   useSession: <T,>(selector: (state: typeof fake.state) => T) => selector(fake.state),
 }));
 vi.mock('./frameDrag', () => ({ installFrameDrag: () => () => {} }));
-vi.mock('../i18n', () => ({ t: (key: string) => key, tz: (english: string) => english }));
+vi.mock('../i18n', async (original) => ({ ...await original<typeof I18nModule>(), t: (key: string) => key, tz: (english: string) => english }));
 vi.mock('../platform', () => ({ platform: () => ({ reveal: fake.reveal }) }));
 
 let root: Root;

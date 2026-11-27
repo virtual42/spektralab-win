@@ -1,0 +1,31 @@
+Windows alignment dependency notices
+
+Local inference:
+- ONNX Runtime 1.32.0, Microsoft Corporation and contributors, MIT.
+  https://github.com/microsoft/onnxruntime/tree/v1.32.0
+  ONNX-Runtime-MIT.txt and ONNX-Runtime-ThirdPartyNotices.txt apply.
+- Mask R-CNN R-50-FPN, ONNX Model Zoo, opset 12, SHA-256
+  5bf940c124d9117f6fae350c4e0d46df180cbb01981832b35fdbed148078b946.
+  https://github.com/onnx/models/tree/main/validated/vision/object_detection_segmentation/mask-rcnn
+  Converted from facebookresearch/maskrcnn-benchmark (MIT); Model Zoo
+  repository license Apache-2.0. Both license texts are included.
+  COCO object/person instance segmentation runs locally on the CPU with
+  telemetry disabled. The standard portable edition supports user-requested
+  downloads and local import. The offline edition includes all six weights.
+
+HDR codecs (isolated spk_hdr_codecs.dll):
+- libultrahdr 2.0.2, Android Open Source Project, MIT/Apache-2.0.
+- libheif commit 4a3f74bc593ebfc29becc1ed5dd0a61cc66d40e1, LGPL-3.0,
+  with libultrahdr's libheif_pr1503.patch for gain-map metadata.
+- Kvazaar 2.3.2, Ultra Video Group contributors, BSD-3-Clause.
+- libde265 and libjpeg-turbo use the existing input/export dependency pins
+  and their bundled licenses. No encoder is installed into Windows.
+Two SpektraLab adaptations to libultrahdr are recorded as source patches:
+CMake definition-list handling and Kvazaar's negotiated chroma format.
+HEIF output uses Kvazaar 8-bit 4:2:0. The HDR gain map is auxiliary content;
+SDR readers can decode the base image. JPEG HDR carries ISO and XMP metadata.
+Full source pins and local build steps: engine/build-windows-alignment-deps.ps1.
+
+UI translations and HDR curves reference SpektraLab Mac f61769b (2.4.1),
+under this project's existing GPL-3.0-or-later license. New Windows-specific
+translations and implementation follow the same project license.

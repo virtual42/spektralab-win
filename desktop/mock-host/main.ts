@@ -11,7 +11,11 @@
 //      MOCK_CRASH_AFTER=n exits after n requests (to test restarts).
 
 import { FrameDecoder, encodeFrame } from '../src/shared/framing.ts';
-import { MockHost, type MockRequest } from './core.ts';
+import { tsImport } from 'tsx/esm/api';
+import type * as MockCore from './core.ts';
+
+// The browser and stdio mocks share modules that use Vite's extensionless imports.
+const { MockHost } = await tsImport('./core.ts', import.meta.url) as typeof MockCore;
 
 const host = new MockHost({
   realisticUnsupported: process.env.MOCK_ALL_FEATURES !== '1',
@@ -22,7 +26,7 @@ const crashAfter = Number(process.env.MOCK_CRASH_AFTER ?? 0);
 let handled = 0;
 
 const decoder = new FrameDecoder();
-const queue: MockRequest[] = [];
+const queue: MockCore.MockRequest[] = [];
 let busy = false;
 
 function send(header: unknown, payload?: Uint8Array) {
@@ -48,7 +52,7 @@ async function drain() {
 
 process.stdin.on('data', (chunk: Buffer) => {
   for (const f of decoder.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.length))) {
-    const req = { ...(f.header as MockRequest), payload: f.payload };
+    const req = { ...(f.header as MockCore.MockRequest), payload: f.payload };
     if (req.method === 'ping' || req.method === 'cancel' || req.method === 'shutdown') {
       void host.handle(req).then((r) => {
         send(r.header, r.payload);

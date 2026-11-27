@@ -1,0 +1,35 @@
+SpektraLab classic · Windows x64
+
+SpektraLab 是基于 Andrea Volpato 的 spektrafilm 光谱模型和 Hanze Qiu 的 SpektraLab 开发的便携数字暗房。
+Windows 源码及发行版本 / Windows source and releases: https://github.com/virtual42/spektralab-win
+Desktop and native engine upstream: https://github.com/JamesQiu2005/SpektraLab
+Original film and print model: https://github.com/andreavolpato/spektrafilm
+
+完整解压后运行 spektralab.exe。标准版适合日常使用。完整离线版附带所有蒙版模型。
+编辑器左栏可切换材料、预设和历史。右栏可切换调整、裁剪和蒙版。调整和蒙版分别记住显影阶段；切回工具可继续上次的操作位置。
+预览和导出需要支持 Vulkan 计算的集成显卡或独立显卡，以及对应厂商驱动。
+大图显影内存紧张时，支持的 Vulkan 驱动可以使用 Windows 临时文件夹保存中间像素。请为临时文件留出磁盘空间，关闭程序后会自动释放。
+程序界面需要 Microsoft Edge WebView2 Evergreen Runtime (x64)。
+
+蒙版模型在本机 CPU 上运行。设置 → 内存 / 存储 → 离线蒙版模型显示各功能的下载量和安装状态。
+可按需下载，或从已解压的离线包或模型文件夹导入。已保存的选区、画笔和导出可以离线使用。
+物体选区和估算深度优先从魔搭中国 CDN 下载，连接失败或文件不符时尝试原始源。下载区显示当前来源、进度和取消按钮。
+主体、人物部位和风景目前使用原始源。上游不可达时，可用 U 盘或局域网传递完整离线包，完整解压即可使用五组模型，标准版也可从其解压目录按项离线导入。
+便携版将编辑、预设和历史写入 Data，将可重新生成的预览写入 Cache。请在可写文件夹中运行。
+每个 Beta 请解压到独立目录，保留旧程序和原 Data，以便用旧版打开编辑并导出。迁移承诺从首个 Windows 稳定版生成的数据开始。Beta 之间以及 Beta 到首个稳定版的已验证迁移路径见目标版本发行说明。
+
+Extract the entire ZIP before opening spektralab.exe. Standard and offline editions run the same application.
+Use Materials, Presets and History on the left, and Adjust, Crop and Masks on the right. Adjust and Masks remember their own development stage and scroll position.
+Preview and export require a Vulkan-capable integrated or discrete GPU, its vendor driver, and an x64 Windows system.
+When developing large photographs under memory pressure, compatible Vulkan drivers can use the Windows temporary folder for intermediate pixels. Leave free disk space there. The temporary files are released on exit.
+The desktop UI uses Microsoft Edge WebView2 Evergreen Runtime (x64).
+All mask models use the CPU locally. Settings > Memory / Storage > Offline mask models lists sizes and dependencies.
+Download individual features or import from an extracted offline package. Saved selections and exports work offline.
+Object selection and depth try ModelScope in China first, then the upstream source. The active source, progress and cancellation are shown per feature.
+Subject, face/body parts and landscape use upstream sources. Share the complete offline ZIP locally or over USB, then extract it to use all five groups or import individual groups into the standard edition.
+Use a writable folder for each beta. Keep the previous application and its Data together so you can open and export earlier edits. Migration support starts with data created by the first stable Windows release. See the destination release notes for tested beta-to-beta or beta-to-stable migration paths.
+To reuse compatible mask models, select the old package root in Import offline.
+The Cache directory holds disposable previews. The BUILD-MANIFEST lists every shipped payload file and its SHA-256.
+
+图片信息在本机读取原片及同名 XMP，其中可包含 GPS 和设备序列号。两个版本都随附离线元数据读取器。导出的定位信息仍由导出策略过滤。
+持久选区位于 Data/MaskAssets。较大的选区分成 64 KiB 的块，编辑与撤销记录共享内容相同的块，每次读取均验证校验和。

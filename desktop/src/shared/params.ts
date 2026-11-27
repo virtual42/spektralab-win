@@ -1,3 +1,4 @@
+import { effectiveMask } from './adjustmentGroups';
 // params.ts — Layer 1: the engine's parameters as the interface holds them.
 // A port of `Model/Params.swift` (FilmParams) with the same two rules:
 //
@@ -11,6 +12,8 @@
 // The JSON keys of `FilmParams` are the Swift `Codable` keys, so a sidecar
 // written by the macOS app opens here and the other way round.
 
+import { decodeMasks, maskActs, type LocalMask } from './localMasks';
+import { CURVES_IDENTITY, curvesIdentity, curveTables, decodeAdjustments, type CurveSet } from './adjustments';
 import type { StockCatalog } from './stocks.ts';
 import { dateCamera, dateEffective, datePrints, dateScale, edgeEffective, filmFormatForWire } from './filmEdge.ts';
 
@@ -135,6 +138,18 @@ export const SCENE_LATITUDE_DEFAULT: SceneLatitudeSettings = {
   maxLift: 4,
 };
 
+export const DIFFUSION_FAMILIES = ['black_pro_mist', 'pro_mist', 'glimmerglass', 'cinebloom'] as const;
+export const DIFFUSION_RANGES = {
+  strength: [0, 2], spatialScale: [.25, 4], haloWarmth: [-1.5, 1.5],
+  coreIntensity: [0, 4], coreSize: [.25, 4], haloIntensity: [0, 4], haloSize: [.25, 4],
+  bloomIntensity: [0, 4], bloomSize: [.25, 4],
+} as const;
+export type DiffusionSettings = { active: boolean; family: string } & Record<keyof typeof DIFFUSION_RANGES, number>;
+export const DIFFUSION_DEFAULT: DiffusionSettings = {
+  active: false, family: 'black_pro_mist', strength: .5, spatialScale: 1, haloWarmth: 0,
+  coreIntensity: 1, coreSize: 1, haloIntensity: 1, haloSize: 1, bloomIntensity: 1, bloomSize: 1,
+};
+
 export interface EffectStrengths {
   grain: number;
   grainLayered: boolean;
@@ -177,6 +192,7 @@ export const FILM_EDGE_FORMATS = [
   '135',
   '135_half',
   '135_xpan',
+  '135_sprocket', '8_super', '16_super', '35_4perf', '65_5perf', '65_15perf',
   '120_645',
   '120_6x6',
   '120_6x7',
@@ -187,12 +203,17 @@ export const FILM_EDGE_FORMATS = [
 ] as const;
 export type FilmEdgeFormat = (typeof FILM_EDGE_FORMATS)[number];
 
+export const LEAK_KINDS = ['off', 'auto', 'band', 'wash', 'spot'] as const;
+export interface LeakSettings { kind: string; amount: number; edge: number; rate: number; front: number; seed: number }
+export const LEAK_DEFAULT: LeakSettings = { kind: 'off', amount: 1, edge: 0, rate: 1, front: -1, seed: 0 };
+
 export interface FilmEdgeSettings {
   active: boolean;
   format: string;
   view: string;
   gate: string;
   holes: string;
+  perforation: string;
   cameraSeed: number;
   frameSeed: number;
   frameNumber: number;
@@ -210,6 +231,7 @@ export const FILM_EDGE_DEFAULT: FilmEdgeSettings = {
   view: 'strip',
   gate: 'auto',
   holes: 'white',
+  perforation: 'none',
   cameraSeed: 1,
   frameSeed: 1,
   frameNumber: 0,
@@ -236,6 +258,8 @@ export interface DateBackSettings {
   textB: string;
   withData: boolean;
   dataText: string;
+  dataPlacement: string;
+  dataLeader: string;
   customText?: string | null;
   camera?: string | null;
   framing: string;
@@ -255,6 +279,8 @@ export const DATE_BACK_DEFAULT: DateBackSettings = {
   textB: '',
   withData: false,
   dataText: '',
+  dataPlacement: 'gap',
+  dataLeader: '',
   customText: null,
   camera: '135',
   framing: '',
@@ -263,9 +289,19 @@ export const DATE_BACK_DEFAULT: DateBackSettings = {
 
 // ------------------------------------------------------------- FilmParams
 
+export const RECONSTRUCTIONS = ['hanatos2025', 'mallett2019'] as const;
+export const INPUT_GAMUT_METHODS = ['xy', 'oklch', 'off'] as const;
+export const OUTPUT_GAMUT_METHODS = ['cam16ucs', 'off', 'aces_rgc', 'oklch', 'oklrab', 'jzazbz'] as const;
+export const PRINT_CURVES_DEFAULT = {
+  active: false, gamma_factor: 1, gamma_factor_fast: 1, gamma_factor_slow: 1,
+  gamma_factor_red: 1, gamma_factor_green: 1, gamma_factor_blue: 1, developer_exhaustion: 0,
+};
+
 export interface FilmParams {
   filmStock: string;
   printStock: string;
+  /** Last user-selected paper. Null follows film recommendations, absent is a legacy edit. */
+  manualPrintStock?: string | null;
   exposureCompensationEV: number;
   exposureBaselineEV: number;
   /** `null` = a legacy sidecar: send no method, the engine keeps its own. */
@@ -287,10 +323,21 @@ export interface FilmParams {
   preflashExposure: number;
   contrastMask: ContrastMaskSettings;
   sceneLatitude: SceneLatitudeSettings;
+  sceneCurve: CurveSet;
+  sceneMasks: LocalMask[];
   sceneLatitudeOther: SceneLatitudeSettings;
   placementIsRight: boolean;
   pairSplit: number;
   effects: EffectStrengths;
+  diffusionFilter: DiffusionSettings;
+  enlargerDiffusion: DiffusionSettings;
+  printCurves: typeof PRINT_CURVES_DEFAULT;
+  spectralMethod: typeof RECONSTRUCTIONS[number];
+  inputGamut: typeof INPUT_GAMUT_METHODS[number];
+  outputGamut: typeof OUTPUT_GAMUT_METHODS[number];
+  scannerBlack: boolean;
+  scannerWhite: boolean;
+  leak: LeakSettings;
   printEffects: boolean;
   filmEdge: FilmEdgeSettings;
   dateBack: DateBackSettings;
@@ -299,6 +346,7 @@ export interface FilmParams {
 export const FILM_PARAMS_DEFAULT: FilmParams = {
   filmStock: 'kodak_portra_400',
   printStock: 'kodak_supra_endura',
+  manualPrintStock: null,
   exposureCompensationEV: 0,
   exposureBaselineEV: 0,
   autoExposureMethod: 'balanced',
@@ -319,10 +367,17 @@ export const FILM_PARAMS_DEFAULT: FilmParams = {
   preflashExposure: 0,
   contrastMask: CONTRAST_MASK_DEFAULT,
   sceneLatitude: SCENE_LATITUDE_DEFAULT,
+  sceneCurve: CURVES_IDENTITY,
+  sceneMasks: [],
   sceneLatitudeOther: SCENE_LATITUDE_DEFAULT,
   placementIsRight: false,
   pairSplit: 0,
   effects: EFFECTS_DEFAULT,
+  diffusionFilter: DIFFUSION_DEFAULT,
+  enlargerDiffusion: DIFFUSION_DEFAULT, printCurves: PRINT_CURVES_DEFAULT,
+  spectralMethod: 'hanatos2025', inputGamut: 'xy', outputGamut: 'cam16ucs',
+  scannerBlack: false, scannerWhite: false,
+  leak: LEAK_DEFAULT,
   printEffects: true,
   filmEdge: FILM_EDGE_DEFAULT,
   dateBack: DATE_BACK_DEFAULT,
@@ -370,12 +425,23 @@ function decodeShape<T extends object>(raw: unknown, d: T): T {
 export function decodeFilmParams(raw: unknown): FilmParams {
   const o = obj(raw);
   const base = decodeShape(o, FILM_PARAMS_DEFAULT);
+  base.manualPrintStock = typeof o.manualPrintStock === 'string' || o.manualPrintStock === null
+    ? o.manualPrintStock : undefined;
   base.autoExposureMethod =
     'autoExposureMethod' in o ? (typeof o.autoExposureMethod === 'string' ? o.autoExposureMethod : null) : null;
   if (!('filmStock' in o)) base.autoExposureMethod = FILM_PARAMS_DEFAULT.autoExposureMethod;
   base.filmSide = base.filmSide === 'long' ? 'long' : 'short';
   base.contrastMask = decodeShape(o.contrastMask, CONTRAST_MASK_DEFAULT);
   base.sceneLatitude = decodeShape(o.sceneLatitude, SCENE_LATITUDE_DEFAULT);
+  base.leak = decodeShape(o.leak, LEAK_DEFAULT);
+  base.diffusionFilter = decodeShape(o.diffusionFilter, DIFFUSION_DEFAULT);
+  base.enlargerDiffusion = decodeShape(o.enlargerDiffusion, DIFFUSION_DEFAULT);
+  base.printCurves = decodeShape(o.printCurves, PRINT_CURVES_DEFAULT);
+  if (!RECONSTRUCTIONS.includes(base.spectralMethod)) base.spectralMethod = FILM_PARAMS_DEFAULT.spectralMethod;
+  if (!INPUT_GAMUT_METHODS.includes(base.inputGamut)) base.inputGamut = FILM_PARAMS_DEFAULT.inputGamut;
+  if (!OUTPUT_GAMUT_METHODS.includes(base.outputGamut)) base.outputGamut = FILM_PARAMS_DEFAULT.outputGamut;
+  base.sceneMasks = decodeMasks(o.sceneMasks);
+  base.sceneCurve = decodeAdjustments({ curves: o.sceneCurve }).curves;
   base.sceneLatitudeOther = decodeShape(o.sceneLatitudeOther, SCENE_LATITUDE_DEFAULT);
   base.effects = decodeShape(o.effects, EFFECTS_DEFAULT);
   base.filmEdge = decodeShape(o.filmEdge, FILM_EDGE_DEFAULT);
@@ -427,6 +493,26 @@ export function effectiveEDR(p: FilmParams, catalog?: StockCatalog): boolean {
   return p.extendedDynamicRange && !p.scanFilm && !p.digitalIntermediate && !catalog?.isMonochrome(p.printStock);
 }
 
+export function manualPrintStockFor(p: FilmParams, catalog: StockCatalog): string | null {
+  if (p.manualPrintStock !== undefined) return p.manualPrintStock;
+  // Older edits only record the active paper. A saved non-recommended paper
+  // is the best available indication of an explicit choice.
+  return catalog.stock(p.printStock)?.stage === 'printing' && p.printStock !== catalog.recommendedPaper(p.filmStock)
+    ? p.printStock : null;
+}
+
+export type FilmPaperRule = 'recommended' | 'keepManual';
+
+export function paramsForFilmStock(p: FilmParams, filmStock: string, catalog: StockCatalog, rule: FilmPaperRule): FilmParams {
+  const manualPrintStock = manualPrintStockFor(p, catalog);
+  const scanFilm = catalog.isPositive(filmStock);
+  const keepPaper = rule === 'keepManual' && manualPrintStock && catalog.stock(manualPrintStock)?.stage === 'printing'
+    && catalog.canPrint(filmStock, manualPrintStock);
+  const printStock = scanFilm ? p.printStock
+    : keepPaper ? manualPrintStock : catalog.recommendedPaper(filmStock) ?? p.printStock;
+  return normalizeStockPair({ ...p, filmStock, scanFilm, printStock, manualPrintStock }, catalog);
+}
+
 /** Repair viewing-stage/paper compatibility at every editor and batch entry.
  * Saved preferences (EDR, layered grain, exposure and direct scan) survive;
  * their effective values are derived only when the wire is built. */
@@ -434,11 +520,10 @@ export function normalizeStockPair(p: FilmParams, catalog: StockCatalog): FilmPa
   const scanFilm = p.scanFilm || catalog.isPositive(p.filmStock);
   let printStock = p.printStock;
   if (!catalog.canPrint(p.filmStock, printStock)) {
-    const target = catalog.stock(p.filmStock)?.targetPrint;
     const defaultPaper = FILM_PARAMS_DEFAULT.printStock;
-    const replacement = target && catalog.stock(target) && catalog.canPrint(p.filmStock, target)
-      ? target : catalog.stock(defaultPaper) && catalog.canPrint(p.filmStock, defaultPaper)
-        ? defaultPaper : catalog.papers.find((paper) => catalog.canPrint(p.filmStock, paper.id))?.id;
+    const replacement = catalog.recommendedPaper(p.filmStock) ?? (
+      catalog.stock(defaultPaper) && catalog.canPrint(p.filmStock, defaultPaper)
+        ? defaultPaper : catalog.papers.find((paper) => catalog.canPrint(p.filmStock, paper.id))?.id);
     if (replacement) printStock = replacement;
   }
   return scanFilm === p.scanFilm && printStock === p.printStock ? p : { ...p, scanFilm, printStock };
@@ -447,6 +532,10 @@ export function normalizeStockPair(p: FilmParams, catalog: StockCatalog): FilmPa
 /** Upstream 1.3.3's per-film RMS grain calibration; the UI strength multiplies it. */
 export function ownGrain(stock: string): number {
   switch (stock) {
+    case 'kodak_portra_160nc': return 0.79;
+    case 'kodak_portra_160vc': return 0.69;
+    case 'kodak_portra_400nc': return 0.94;
+    case 'kodak_portra_400vc': return 0.81;
     case 'kodak_tri_x_400': return 1.70;
     case 'ilford_hp5_plus_400': return 1.49;
     case 'kodak_tmax_100': return 0.74;
@@ -469,11 +558,39 @@ export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: 
   const di = gate.digitalIntermediate && p.digitalIntermediate;
   const placement = p.placementIsRight ? p.sceneLatitudeOther : p.sceneLatitude;
   const f: WireField[] = [
+    { name: 'local_scene_masks', value: p.sceneMasks?.some(m=>maskActs(effectiveMask(m))) ? JSON.stringify(p.sceneMasks.map(effectiveMask).map(m=>({...m,smartGroup:undefined,adaptivePartIds:undefined,parts:m.parts.map(q=>({...q,depthMap:undefined,recipe:undefined,edgeSteps:undefined,origin:undefined}))}))) : '', layer: 'shoot' },
+    { name: 'scene_curve', value: curvesIdentity(p.sceneCurve ?? CURVES_IDENTITY) ? '' : Array.from(curveTables(p.sceneCurve, 129), v => String(v)).join(','), layer: 'shoot' },
     { name: 'film_stock', value: p.filmStock, layer: 'shoot' },
     { name: 'print_stock', value: p.printStock, layer: 'print' },
     { name: 'exposure_compensation_ev', value: p.exposureCompensationEV, layer: 'shoot' },
     { name: 'exposure_baseline_ev', value: p.exposureBaselineEV, layer: 'shoot' },
   ];
+  for (const [prefix, diffusion, layer] of [
+    ['diffusion_filter', p.diffusionFilter, 'shoot'],
+    ['enlarger_diffusion_filter', p.enlargerDiffusion, 'print'],
+  ] as const) {
+    f.push({ name: prefix+'_active', value: diffusion.active && (layer === 'shoot' || p.printEffects), layer },
+      { name: prefix+'_family', value: DIFFUSION_FAMILIES.includes(diffusion.family as typeof DIFFUSION_FAMILIES[number]) ? diffusion.family : DIFFUSION_DEFAULT.family, layer });
+    for (const [key, range] of Object.entries(DIFFUSION_RANGES)) {
+      const suffix = key.replace(/[A-Z]/g, c => '_'+c.toLowerCase());
+      f.push({ name: prefix+'_'+suffix, value: clamp(diffusion[key as keyof typeof DIFFUSION_RANGES], range[0], range[1]), layer });
+    }
+  }
+  for (const key of Object.keys(PRINT_CURVES_DEFAULT) as (keyof typeof PRINT_CURVES_DEFAULT)[]) {
+    if (key === 'active') f.push({ name: 'print_morph_active', value: p.printEffects && p.printCurves.active, layer:'print' });
+    else {
+      const value = p.printCurves[key];
+      f.push({ name: 'print_'+key, value: key==='developer_exhaustion' ? clamp(value,0,1)
+        : Number.isFinite(value) && value>0 ? value : 1, layer:'print' });
+    }
+  }
+  const scannerLayer = p.scanFilm && catalog?.isPositive(p.filmStock) ? 'shoot' : 'print';
+  f.push({ name:'rgb_to_raw_method', value:p.spectralMethod, layer:'shoot' },
+    { name:'input_gamut_active', value:p.inputGamut !== 'off', layer:'shoot' },
+    { name:'input_gamut_algorithm', value:p.inputGamut === 'off' ? 'xy' : p.inputGamut, layer:'shoot' },
+    { name:'output_gamut_algorithm', value:p.outputGamut, layer:'print' },
+    { name:'scanner_white_correction', value:p.scannerWhite, layer:scannerLayer },
+    { name:'scanner_black_correction', value:p.scannerBlack, layer:scannerLayer });
   if (p.autoExposureMethod != null) f.push({ name: 'auto_exposure_method', value: p.autoExposureMethod, layer: 'shoot' });
   f.push(
     { name: 'auto_exposure', value: p.autoExposure, layer: 'shoot' },
@@ -564,15 +681,23 @@ export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: 
       },
     );
   }
+  const leak = p.leak ?? LEAK_DEFAULT;
+  f.push({ name: 'leak_kind', value: LEAK_KINDS.includes(leak.kind as typeof LEAK_KINDS[number]) ? leak.kind : 'off', layer: 'shoot' },
+    { name: 'leak_amount', value: clamp(leak.amount, 0, 4), layer: 'shoot' },
+    { name: 'leak_edge', value: clamp(leak.edge, 0, 4), layer: 'shoot' },
+    { name: 'leak_rate', value: clamp(leak.rate, 0, 1), layer: 'shoot' },
+    { name: 'leak_front', value: clamp(leak.front, -1, 1), layer: 'shoot' },
+    { name: 'leak_seed', value: clamp(Math.round(leak.seed), 0, 2147483647), layer: 'shoot' });
   if (gate.overscan) {
     const fe = p.filmEdge;
     f.push({ name: 'overscan_active', value: edgeEffective(fe, gate), layer: 'shoot' });
     f.push({ name: 'overscan_pair', value: fe.pair, layer: 'shoot' });
-    if (edgeEffective(fe, gate)) {
+    if (edgeEffective(fe, gate) || leak.kind !== 'off' || leak.edge > 0) {
       f.push(
         { name: 'overscan_format', value: fe.format, layer: 'shoot' },
         { name: 'overscan_mode', value: fe.view, layer: 'shoot' },
         { name: 'overscan_gate', value: fe.gate, layer: 'shoot' },
+        { name: 'overscan_perforation', value: fe.format.startsWith('120_') ? fe.perforation : 'none', layer: 'shoot' },
         { name: 'overscan_holes', value: fe.holes, layer: 'shoot' },
         { name: 'overscan_camera_seed', value: clamp(Math.round(fe.cameraSeed), 0, 2147483647), layer: 'shoot' },
         { name: 'overscan_frame_seed', value: clamp(Math.round(fe.frameSeed), 0, 2147483647), layer: 'shoot' },
@@ -592,6 +717,8 @@ export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: 
       if (!(gate.overscan && p.filmEdge.active))
         f.push({ name: 'overscan_format', value: d.camera ?? '135', layer: 'shoot' });
       f.push(
+        { name: 'date_imprint_data_placement', value: d.dataPlacement, layer: 'shoot' },
+        { name: 'date_imprint_data_leader', value: d.dataLeader, layer: 'shoot' },
         { name: 'date_imprint_style', value: d.face, layer: 'shoot' },
         { name: 'date_imprint_text', value: d.customText ?? d.text, layer: 'shoot' },
         { name: 'date_imprint_text_b', value: p.filmEdge.pair ? d.textB : '', layer: 'shoot' },

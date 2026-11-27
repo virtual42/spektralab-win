@@ -12,7 +12,7 @@ vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: 
       shadow: { scene_extreme_ev: -8, medium_boundary_ev: -5, minimum_pull_back: 3 } } }),
   setParams: async () => ({}), render: async () => ({ width: 6, height: 4, data: new Uint8Array(96), ms: 1 }),
 }) }));
-vi.mock('../platform', () => ({ platform: () => ({ log: vi.fn(), sidecarSave: async () => '' }),
+vi.mock('../platform', () => ({ platform: () => ({ storeRead: async () => null, storeWrite: async () => {}, log: vi.fn(), sidecarSave: async () => '' }),
   baseName: (p: string) => p, dirName: (p: string) => p }));
 import { refreshLatitude, sessionStore } from '../state/session';
 import { settingsStore } from '../state/settings';
@@ -22,7 +22,7 @@ let root: Root, div: HTMLDivElement;
 beforeEach(async () => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('React', React);
   setLanguage('english');
-  settingsStore.setState({ collapsedSections: {}, parametersTab: 'preDev' });
+  settingsStore.setState({ collapsedSections: { sceneAdvanced: false }, parametersTab: 'preDev' });
   sessionStore.setState({ sidecar: structuredClone(newSidecar()), selection: '/owned/a.ARW', engineSession: 's1',
     latitude: { reply: null, failure: null, refusal: null, session: null, frame: null, stamp: null },
     hello: { methods: ['scene_latitude', 'redecode', 'pick_neutral'] } as HelloResult,

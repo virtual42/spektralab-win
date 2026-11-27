@@ -69,10 +69,16 @@ pub struct Launch {
     pub origin: String,
 }
 
+#[derive(Debug)]
+enum StopMode {
+    Immediate,
+    Shutdown,
+}
+
 struct Conn {
     stdin: ChildStdin,
     generation: u64,
-    stop: oneshot::Sender<()>,
+    stop: oneshot::Sender<StopMode>,
     exited: oneshot::Receiver<()>,
 }
 
@@ -100,10 +106,16 @@ impl Requests {
     }
 }
 
-async fn wait_child(mut child: Child, stop_requested: oneshot::Receiver<()>) -> std::io::Result<std::process::ExitStatus> {
+async fn wait_child(mut child: Child, stop_requested: oneshot::Receiver<StopMode>) -> std::io::Result<std::process::ExitStatus> {
     tokio::select! {
         result = child.wait() => result,
-        _ = stop_requested => {
+        request = stop_requested => {
+            if matches!(request, Ok(StopMode::Shutdown)) {
+                if let Ok(status) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                    return status;
+                }
+                log::warn!(target: "host", "engine shutdown timed out; terminating the process");
+            }
             // A cancelled stop sender also means its owner went away.
             // Always reap the process; dropping stdin is not completion.
             let _ = child.start_kill();
@@ -287,6 +299,7 @@ impl HostManager {
             let me = Arc::clone(self);
             tauri::async_runtime::spawn(async move {
                 let status = wait_child(child, stop_requested).await;
+                let success = status.as_ref().is_ok_and(|s| s.success());
                 let status = status.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
                 // Serialize against a request still writing its frame. It
                 // must be registered before this generation is drained, and
@@ -296,7 +309,7 @@ impl HostManager {
                 drop(connection);
                 me.pending.lock().unwrap().exited(generation, &format!("the engine host exited ({status})"));
                 let _ = exited.send(());
-                me.on_exit(generation, status).await;
+                me.on_exit(generation, status, success).await;
             });
         }
 
@@ -365,14 +378,15 @@ impl HostManager {
         let connection = current.take();
         drop(current);
         if let Some(conn) = connection {
-            let _ = conn.stop.send(());
+            let mode = if self.shutting_down.load(Ordering::SeqCst) { StopMode::Shutdown } else { StopMode::Immediate };
+            let _ = conn.stop.send(mode);
             drop(conn.stdin);
             // The watcher releases this generation's leases only after wait.
             let _ = conn.exited.await;
         }
     }
 
-    async fn on_exit(self: &Arc<Self>, generation: u64, status: String) {
+    async fn on_exit(self: &Arc<Self>, generation: u64, status: String, success: bool) {
         // Publish lifecycle state under the same lock as user restarts. A
         // superseded exit must not replace a new host's ready state with its
         // delayed restarting banner. The watcher already signalled/reaped
@@ -382,10 +396,12 @@ impl HostManager {
             return; // superseded (restart or fail_and_kill)
         }
         let reason = format!("the engine host exited ({status})");
-        log::warn!(target: "host", "{reason}");
-        if self.shutting_down.load(Ordering::SeqCst) {
+        if self.shutting_down.load(Ordering::SeqCst) && success {
+            log::info!(target: "host", "engine shutdown complete ({status})");
             return;
         }
+        log::warn!(target: "host", "{reason}");
+        if self.shutting_down.load(Ordering::SeqCst) { return; }
         let attempt = {
             let mut r = self.restarts.lock().unwrap();
             let now = Instant::now();
@@ -533,11 +549,11 @@ fn launch_in_dir(dir: &Path, origin: &str) -> Option<Launch> {
     }
     let resources = dir.join("engine");
     let mut args = vec!["--resources".to_string(), resources.display().to_string()];
-    if let Ok(device) = std::env::var("SPEKTRALAB_HOST_DEVICE") {
+    if let Some(device) = std::env::var("SPEKTRALAB_HOST_DEVICE").ok().filter(|v| !v.is_empty()) {
         args.push("--device".into());
         args.push(device);
     }
-    Some(Launch { program, args, mock: false, origin: origin.into() })
+    Some(Launch { program: crate::files::compatible_program_path(program), args, mock: false, origin: origin.into() })
 }
 
 /// Where the host is, in order:
@@ -550,9 +566,13 @@ fn launch_in_dir(dir: &Path, origin: &str) -> Option<Launch> {
 /// 4. A checkout's `build/host-<os>-x64/` above the executable (a dev build).
 pub fn resolve_launch<R: Runtime>(app: &AppHandle<R>) -> Result<Launch, String> {
     if std::env::var("SPEKTRALAB_MOCK_HOST").map(|v| v == "1").unwrap_or(false) {
-        let script = std::env::var("SPEKTRALAB_MOCK_HOST_SCRIPT").map(PathBuf::from).unwrap_or_else(|_| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("mock-host").join("main.ts")
-        });
+        let script = match std::env::var_os("SPEKTRALAB_MOCK_HOST_SCRIPT") {
+            Some(explicit) => PathBuf::from(explicit),
+            #[cfg(debug_assertions)]
+            None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mock-host/main.ts"),
+            #[cfg(not(debug_assertions))]
+            None => return Err("Set SPEKTRALAB_MOCK_HOST_SCRIPT to use a development mock with a release build".into()),
+        };
         let node = std::env::var("SPEKTRALAB_NODE").unwrap_or_else(|_| "node".into());
         return Ok(Launch {
             program: PathBuf::from(node),
@@ -561,7 +581,7 @@ pub fn resolve_launch<R: Runtime>(app: &AppHandle<R>) -> Result<Launch, String> 
             origin: "SPEKTRALAB_MOCK_HOST".into(),
         });
     }
-    if let Ok(dir) = std::env::var("SPEKTRALAB_HOST_DIR") {
+    if let Some(dir) = std::env::var("SPEKTRALAB_HOST_DIR").ok().filter(|v| !v.is_empty()) {
         return launch_in_dir(Path::new(&dir), "SPEKTRALAB_HOST_DIR")
             .ok_or_else(|| format!("SPEKTRALAB_HOST_DIR={dir} has no {}", exe_name()));
     }
@@ -575,11 +595,11 @@ pub fn resolve_launch<R: Runtime>(app: &AppHandle<R>) -> Result<Launch, String> 
                 .map(|r| r.join("host").join("engine"))
                 .unwrap_or_else(|_| dir.join("engine"));
             let mut args = vec!["--resources".to_string(), resources.display().to_string()];
-            if let Ok(device) = std::env::var("SPEKTRALAB_HOST_DEVICE") {
+            if let Some(device) = std::env::var("SPEKTRALAB_HOST_DEVICE").ok().filter(|v| !v.is_empty()) {
                 args.push("--device".into());
                 args.push(device);
             }
-            return Ok(Launch { program, args, mock: false, origin: "bundled sidecar".into() });
+            return Ok(Launch { program: crate::files::compatible_program_path(program), args, mock: false, origin: "bundled sidecar".into() });
         }
         // Development: walk up to a checkout that has staged the host.
         let mut cur = Some(dir.as_path());
@@ -675,6 +695,27 @@ mod tests {
     fn sleeping_child_fixture() { std::thread::sleep(Duration::from_secs(60)); }
 
     #[tokio::test]
+    async fn shutdown_waits_for_normal_exit_and_reaps_an_unresponsive_host() {
+        for (case, success) in [("host::tests::shutdown_fast_child_fixture", true),
+                                ("host::tests::sleeping_child_fixture", false)] {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", case, "--ignored"])
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+            #[cfg(windows)] command.creation_flags(0x0800_0000);
+            let child = command.spawn().unwrap();
+            let (stop, stopped) = oneshot::channel();
+            stop.send(StopMode::Shutdown).unwrap();
+            let status = tokio::time::timeout(Duration::from_secs(6), wait_child(child, stopped))
+                .await.unwrap().unwrap();
+            assert_eq!(status.success(), success, "{case}");
+        }
+    }
+
+    #[test]
+    #[ignore = "child process fixture for graceful shutdown"]
+    fn shutdown_fast_child_fixture() { std::thread::sleep(Duration::from_millis(100)); }
+
+    #[tokio::test]
     async fn stop_reaps_child_before_releasing_leases() {
         let (root, workspace) = workspace();
         let (tx, rx) = oneshot::channel();
@@ -689,7 +730,7 @@ mod tests {
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(wait_child(child, stopped));
         assert!(agent_files::acquire(&root).is_err());
-        stop.send(()).unwrap();
+        stop.send(StopMode::Immediate).unwrap();
         let status = tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
         assert!(!status.success());
         assert!(agent_files::acquire(&root).is_err());

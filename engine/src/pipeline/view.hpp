@@ -7,17 +7,30 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <map>
+#include <memory>
 #include "json.hpp"
+#include "image.hpp"
+#include "local_masks.hpp"
 #include "spektrafilm/spk_engine.h"
 
 namespace spk::view {
+struct WatermarkImage { uint32_t width=0,height=0; std::vector<float> rgba; };
 struct Request {
+    masks::Frame mask_frame;
+    masks::GeometryCache* mask_cache = nullptr;
+    std::map<std::string,std::shared_ptr<const WatermarkImage>> watermark_images;
     std::string tier = "full";
     Json adjustments = Json::object();
     Json geometry = Json::object();
     Json pair; // optional frozen per-hole print/grade layers and normalized source gates
+    uint32_t short_edge = 0;
+    double megapixels = 0;
+    // Display-only aligned cells: columns, rows, left, top, right, bottom (exclusive).
+    std::array<uint32_t,6> detail_grid{};
     uint32_t long_edge = 0;  // after crop; zero retains native output size
     std::string target_space = "sRGB";
+    std::string gamut_check; // display-only warning in an independently selected target gamut
     bool export_intent = false; // CAM16 for files; matrix-only for display
     bool rgba16 = false;
     uint32_t output_channels = 4; // 3: encoder RGB; 4: display/public-style RGBA
@@ -32,22 +45,31 @@ struct Request {
     bool no_film = false;
 };
 struct Result {
+    masks::Frame mask_frame;
     uint32_t width = 0, height = 0, source_width = 0, source_height = 0;
     // Tightly packed RGB/RGBA, 8-bit or little-endian 16-bit as requested.
     // No row padding or trailing GPU word padding is exposed to the caller.
     std::vector<uint8_t> pixels;
     bool print_cached = false;
     double print_ms = 0, post_ms = 0, readback_ms = 0;
+    uint32_t detail_width = 0, detail_height = 0; // native dimensions before extracting cells
     uint32_t file_width = 0, file_height = 0;
     uint32_t moved_pixels = 0, clipped_pixels = 0, outside_pixels = 0;
     std::vector<uint8_t> preview_rgb; // dedicated DI's reduced sRGB second TIFF page
     uint32_t preview_width = 0, preview_height = 0;
 };
+bool hdr_curve(spk_session* session,double headroom,Json& result,std::string& error);
 bool render(spk_session* session, const Request& request, Result& result, std::string& error);
 // Current decoded source, before the film. No embedded camera JPEG and no
 // display-space reinterpretation. The source stays resident on the device.
 bool render_source(spk_session* session, uint32_t long_edge, const std::string& display,
-                   Result& result, std::string& error);
+                   Result& result, std::string& error, bool recognition_guide=false);
+// Linear working-space pixels from the current decode for film-stock comparison.
+bool stock_preview_source(spk_session* session, std::vector<float>& rgb, uint32_t& width,
+                          uint32_t& height, std::string& error);
+// A shared, immutable source belongs to this engine. No negative or print is retained.
+Image retain_source(spk_session* session);
+spk_session* open_source(spk_engine* engine, const Image& source, const char* params, char** reply);
 struct SourceSample {
     std::array<double, 3> mean{}, minimum{}, maximum{};
     uint32_t samples = 0;

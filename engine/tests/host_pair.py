@@ -23,12 +23,26 @@ def exercise(host, root):
               'glare_active': False, 'overscan_active': False, 'date_imprint_active': False,
               'film_format_mm': 37, 'overscan_pair': True, 'overscan_format': '135_half'}
     hello, _ = good(host, 'hello'); assert {'open_pair', 'update_pair'} <= set(hello['methods'])
+    # Crops saved on each constituent should survive entering a pair as well.
+    edge_pair = deepcopy(pair)
+    edge_pair['left']['geometry'] = {'crop':{'x':-5.551115123125783e-17,'y':.1,'width':.8,'height':.8}}
+    edge_sid = good(host,'open_pair',{'path':str(path),'pair':edge_pair,'params':params})[0]['session']
+    good(host,'render_view',{'session':edge_sid,'tier':'full','display':'srgb','generation':1})
+    good(host,'close',{'session':edge_sid})
     probed, _ = good(host, 'probe', {'path': str(path)})
     assert (probed['width'], probed['height']) == (99, 64) and probed['kind'] == 'pair'
     thumb, payload = good(host, 'thumbnail', {'path': str(path), 'long_edge': 64})
     assert thumb['source'] == 'pair-previews' and len(payload) == thumb['image']['width'] * thumb['image']['height'] * 4
     opened, _ = good(host, 'open_pair', {'path': str(path), 'pair': pair, 'params': params})
     sid = opened['session']; assert (opened['width'], opened['height']) == (99, 64)
+    # A dependent edit can arrive through either the general parameter API or the pair snapshot.
+    invalid = dict(params, scene_latitude_split=.5, scene_latitude_b_active=True,
+                   scene_latitude_b_shadow_room=2, scene_latitude_b_highlight_room=2,
+                   scene_latitude_b_shadow_knee=2, scene_latitude_b_highlight_knee=2)
+    for method, payload in (('open_pair', dict(path=str(path))), ('update_pair', dict(session=sid))):
+        bad, _ = host.call(method, dict(payload, pair=pair, params=invalid))
+        assert not bad['ok'] and 'shadow knee' in bad['error']['message'], bad
+    assert good(host, 'get_params', dict(session=sid))[0]['params'] == opened['params']
     assert opened['pair_info']['left']['available'] and opened['pair_info']['right']['available']
     view = {'session': sid, 'tier': 'full', 'display': 'srgb', 'generation': 1}
     first, original = good(host, 'render_view', view)
@@ -46,6 +60,11 @@ def exercise(host, root):
         assert graded[y*99*4:(y*99+49)*4] == original[y*99*4:(y*99+49)*4], 'per-hole grade changed first hole/gap'
     good(host, 'update_pair', {'session': sid, 'pair': pair, 'params': params})
     _, restored = good(host, 'render_view', view); assert restored == original, 'pair edit regenerated grain'
+    local=deepcopy(pair);local['right']['adjustments']={'masks':[{'invert':True,'parts':[],'deltas':{'exposure':.5}}]}
+    good(host,'update_pair',{'session':sid,'pair':local,'params':params})
+    _,masked=good(host,'render_view',view)
+    assert masked==graded,'per-hole local mask differs from the same global adjustment'
+    good(host,'update_pair',{'session':sid,'pair':pair,'params':params})
     solved, _ = good(host, 'solve', {'session': sid, 'target': 'both'})
     assert 'exposure_compensation_ev' not in solved['solved_params'], 'pair globally metered its gap'
     target = root / 'pair.tif'

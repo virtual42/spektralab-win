@@ -44,7 +44,10 @@
   "type": "float",
   "layer": "shoot",
   "live": false,
-  "range": [-64.0, 64.0]
+  "range": [
+   -64.0,
+   64.0
+  ]
  },
  {
   "name": "film_format_mm",
@@ -56,6 +59,343 @@
    4.0,
    200.0
   ]
+ },
+ {
+  "name": "diffusion_filter_active",
+  "path": "camera.diffusion_filter.active",
+  "type": "bool",
+  "layer": "shoot",
+  "live": false
+ },
+ {
+  "name": "diffusion_filter_family",
+  "path": "camera.diffusion_filter.filter_family",
+  "type": "str",
+  "layer": "shoot",
+  "live": false
+ },
+ {
+  "name": "diffusion_filter_strength",
+  "path": "camera.diffusion_filter.strength",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   2.0
+  ]
+ },
+ {
+  "name": "diffusion_filter_spatial_scale",
+  "path": "camera.diffusion_filter.spatial_scale",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.25,
+   4.0
+  ]
+ },
+ {
+  "name": "diffusion_filter_halo_warmth",
+  "path": "camera.diffusion_filter.halo_warmth",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   -1.5,
+   1.5
+  ]
+ },
+ {
+  "name": "diffusion_filter_core_intensity",
+  "path": "camera.diffusion_filter.core_intensity",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   4.0
+  ]
+ },
+ {
+  "name": "diffusion_filter_core_size",
+  "path": "camera.diffusion_filter.core_size",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.25,
+   4.0
+  ]
+ },
+ {
+  "name": "diffusion_filter_halo_intensity",
+  "path": "camera.diffusion_filter.halo_intensity",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   4.0
+  ]
+ },
+ {
+  "name": "diffusion_filter_halo_size",
+  "path": "camera.diffusion_filter.halo_size",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.25,
+   4.0
+  ]
+ },
+ {
+  "name": "diffusion_filter_bloom_intensity",
+  "path": "camera.diffusion_filter.bloom_intensity",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   4.0
+  ]
+ },
+ {
+  "name": "diffusion_filter_bloom_size",
+  "path": "camera.diffusion_filter.bloom_size",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.25,
+   4.0
+  ]
+ },
+ {
+  "default": false,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_active",
+  "path": "enlarger.diffusion_filter.active",
+  "type": "bool"
+ },
+ {
+  "default": "black_pro_mist",
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_family",
+  "path": "enlarger.diffusion_filter.filter_family",
+  "type": "str"
+ },
+ {
+  "default": 0.5,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_strength",
+  "path": "enlarger.diffusion_filter.strength",
+  "range": [
+   0,
+   2
+  ],
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_spatial_scale",
+  "path": "enlarger.diffusion_filter.spatial_scale",
+  "range": [
+   0.25,
+   4
+  ],
+  "type": "float"
+ },
+ {
+  "default": 0,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_halo_warmth",
+  "path": "enlarger.diffusion_filter.halo_warmth",
+  "range": [
+   -1.5,
+   1.5
+  ],
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_core_intensity",
+  "path": "enlarger.diffusion_filter.core_intensity",
+  "range": [
+   0,
+   4
+  ],
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_core_size",
+  "path": "enlarger.diffusion_filter.core_size",
+  "range": [
+   0.25,
+   4
+  ],
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_halo_intensity",
+  "path": "enlarger.diffusion_filter.halo_intensity",
+  "range": [
+   0,
+   4
+  ],
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_halo_size",
+  "path": "enlarger.diffusion_filter.halo_size",
+  "range": [
+   0.25,
+   4
+  ],
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_bloom_intensity",
+  "path": "enlarger.diffusion_filter.bloom_intensity",
+  "range": [
+   0,
+   4
+  ],
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "enlarger_diffusion_filter_bloom_size",
+  "path": "enlarger.diffusion_filter.bloom_size",
+  "range": [
+   0.25,
+   4
+  ],
+  "type": "float"
+ },
+ {
+  "default": "hanatos2025",
+  "layer": "shoot",
+  "live": false,
+  "name": "rgb_to_raw_method",
+  "path": "settings.rgb_to_raw_method",
+  "type": "str"
+ },
+ {
+  "default": true,
+  "layer": "shoot",
+  "live": false,
+  "name": "input_gamut_active",
+  "path": "io.input_gamut_compress.active",
+  "type": "bool"
+ },
+ {
+  "default": "xy",
+  "layer": "shoot",
+  "live": false,
+  "name": "input_gamut_algorithm",
+  "path": "io.input_gamut_compress.algorithm",
+  "type": "str"
+ },
+ {
+  "default": "cam16ucs",
+  "layer": "print",
+  "live": false,
+  "name": "output_gamut_algorithm",
+  "path": "io.output_gamut_compress.algorithm",
+  "type": "str"
+ },
+ {
+  "default": false,
+  "layer": "print",
+  "live": false,
+  "name": "print_morph_active",
+  "path": "print_render.density_curves_morph.active",
+  "type": "bool"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "print_gamma_factor",
+  "path": "print_render.density_curves_morph.gamma_factor",
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "print_gamma_factor_fast",
+  "path": "print_render.density_curves_morph.gamma_factor_fast",
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "print_gamma_factor_slow",
+  "path": "print_render.density_curves_morph.gamma_factor_slow",
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "print_gamma_factor_red",
+  "path": "print_render.density_curves_morph.gamma_factor_red",
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "print_gamma_factor_green",
+  "path": "print_render.density_curves_morph.gamma_factor_green",
+  "type": "float"
+ },
+ {
+  "default": 1,
+  "layer": "print",
+  "live": false,
+  "name": "print_gamma_factor_blue",
+  "path": "print_render.density_curves_morph.gamma_factor_blue",
+  "type": "float"
+ },
+ {
+  "default": 0,
+  "layer": "print",
+  "live": false,
+  "name": "print_developer_exhaustion",
+  "path": "print_render.density_curves_morph.developer_exhaustion",
+  "range": [
+   0,
+   1
+  ],
+  "type": "float"
  },
  {
   "name": "lens_blur_um",
@@ -197,6 +537,32 @@
    0.0001,
    1.0
   ]
+ },
+ {
+  "name": "geometry_vertical",
+  "path": "io.geometry.vertical",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   -45.0,
+   45.0
+  ],
+  "min": -30,
+  "max": 30
+ },
+ {
+  "name": "geometry_horizontal",
+  "path": "io.geometry.horizontal",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   -45.0,
+   45.0
+  ],
+  "min": -30,
+  "max": 30
  },
  {
   "name": "geometry_rotation_deg",
@@ -904,6 +1270,103 @@
    0.0,
    8.0
   ]
+ },
+ {
+  "name": "overscan_perforation",
+  "path": "film_render.overscan.perforation",
+  "type": "str",
+  "layer": "shoot",
+  "live": false
+ },
+ {
+  "name": "date_imprint_data_placement",
+  "path": "film_render.date_imprint.data_placement",
+  "type": "str",
+  "layer": "shoot",
+  "live": false
+ },
+ {
+  "name": "date_imprint_data_leader",
+  "path": "film_render.date_imprint.data_leader",
+  "type": "str",
+  "layer": "shoot",
+  "live": false
+ },
+ {
+  "name": "leak_kind",
+  "path": "film_render.leak.kind",
+  "type": "str",
+  "layer": "shoot",
+  "live": false
+ },
+ {
+  "name": "leak_amount",
+  "path": "film_render.leak.amount",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   4.0
+  ]
+ },
+ {
+  "name": "leak_rate",
+  "path": "film_render.leak.rate",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   1.0
+  ]
+ },
+ {
+  "name": "leak_front",
+  "path": "film_render.leak.front",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   -1.0,
+   1.0
+  ]
+ },
+ {
+  "name": "leak_seed",
+  "path": "film_render.leak.seed",
+  "type": "int",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   2147483647.0
+  ]
+ },
+ {
+  "name": "leak_edge",
+  "path": "film_render.leak.edge",
+  "type": "float",
+  "layer": "shoot",
+  "live": false,
+  "range": [
+   0.0,
+   4.0
+  ]
+ },
+ {
+  "name": "local_scene_masks",
+  "path": "camera.local_scene_masks",
+  "type": "str",
+  "layer": "shoot",
+  "live": false
+ },
+ {
+  "name": "scene_curve",
+  "path": "camera.scene_curve",
+  "type": "str",
+  "layer": "shoot",
+  "live": false
  },
  {
   "name": "preview_long_edge",

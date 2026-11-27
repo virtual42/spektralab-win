@@ -1,8 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { applyClip, clipChanges, CLIPBOARD_GROUPS } from './clipboard';
+import { applyClip, clipChanges, CLIPBOARD_GROUPS, encodeSettingsClip } from './clipboard';
 import { newSidecar } from './sidecar';
 
 describe('settings clipboard', () => {
+  it('copies post colour separately from light, crop and target capture settings', () => {
+    const source = structuredClone(newSidecar()), target = structuredClone(newSidecar());
+    source.adjustments.vibrance = 65; source.adjustments.exposure = 1;
+    source.adjustments.hsl.blue.luminance = -30;
+    target.decode.temperature = 7100; target.geometry.quarterTurns = 1;
+    const clip = { groups: ['colour'] as const, settings: source, sourceName: 'source' };
+    const out = applyClip({ ...clip, groups: [...clip.groups] }, target);
+    expect(out.adjustments.vibrance).toBe(65);
+    expect(out.adjustments.hsl.blue.luminance).toBe(-30);
+    expect(out.adjustments.exposure).toBe(0);
+    expect(out.decode).toEqual(target.decode); expect(out.geometry).toEqual(target.geometry);
+    expect(clipChanges({ ...clip, groups: [...clip.groups] }, target)).toBe(true);
+    expect(clipChanges({ ...clip, groups: [...clip.groups] }, out)).toBe(false);
+  });
+  it('serialises only selected settings into presets, without photo identity or raw metadata', () => {
+    const source = structuredClone(newSidecar());
+    source.raw = { source: { path: 'private-photo', gps: 'private-location' }, masks: ['private-mask'] };
+    source.adjustments.exposure = 1.25; source.params.filmStock = 'not-selected';
+    const out = encodeSettingsClip({ groups: ['light'], settings: source, sourceName: 'private-source-name' });
+    expect(JSON.stringify(out)).not.toMatch(/private|not-selected|geometry|decode/);
+    expect(out).toMatchObject({ groups: ['light'], settings: { adjustments: { exposure: 1.25 } } });
+  });
   it('keeps the camera preview reference with its own photograph', () => {
     const reference = { ev: 1.25, decodeKey: 'source' };
     const source = { ...newSidecar(), cameraExposureReference: reference };

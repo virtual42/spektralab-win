@@ -102,6 +102,29 @@ def bake_colour(blob: Blob) -> None:
             blob.add(f"colour/{key}", z[key], dtype=np.float64)
 
 
+def bake_gamut_tables(blob: Blob) -> None:
+    """Chroma boundaries and transforms from the public spektrafilm reference."""
+    from colour.models import oklab, jzazbz
+    from spektrafilm.utils import gamut_compression as gamut
+
+    for name, matrix in (
+        ("ok_xyz_lms", oklab.MATRIX_1_XYZ_TO_LMS),
+        ("ok_lms_lab", oklab.MATRIX_2_LMS_TO_LAB),
+        ("jz_xyz_lms", jzazbz.MATRIX_JZAZBZ_XYZ_TO_LMS),
+        ("jz_lms_izab", jzazbz.MATRIX_JZAZBZ_LMS_P_TO_IZAZBZ_SAFDAR2017),
+    ):
+        blob.add(f"gamut/{name}", matrix)
+        blob.add(f"gamut/{name}_inv", np.linalg.inv(matrix))
+    _, _, locus = gamut._get_oklch_c_max_table(gamut.spectral_locus_xy())
+    blob.add("gamut/input/oklch", locus, dtype=np.float32)
+    for space in ("sRGB", "Display P3", "ProPhoto RGB", "Adobe RGB (1998)",
+                  "ITU-R BT.709", "ITU-R BT.2020", "ACEScg", "ACES2065-1"):
+        blob.add(f"gamut/white/{space}", [gamut._jzazbz_white_Jz(space)])
+        for method in ("oklch", "oklrab", "jzazbz"):
+            _, _, cmax = gamut._get_output_c_max_table(method, space)
+            blob.add(f"gamut/{method}/{space}", cmax, dtype=np.float32)
+
+
 def bake_spectra(blob: Blob) -> None:
     """Hanatos irradiance spectra, (192, 192, 81).
 
@@ -215,6 +238,7 @@ def main() -> int:
     blob = Blob()
     bake_shape(blob)
     bake_colour(blob)
+    bake_gamut_tables(blob)
     bake_spectra(blob)
     bake_filters(blob)
     n_luts, lut_bytes = bake_print_luts(blob, out)

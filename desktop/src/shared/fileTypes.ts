@@ -5,4 +5,4 @@ export const RAW_EXTENSIONS = [
   'mos', 'mrw', 'nef', 'nrw', 'orf', 'pef', 'raf', 'raw', 'rw2', 'rwl', 'sr2', 'srf', 'srw', 'x3f',
 ] as const;
 export const RASTER_EXTENSIONS = ['tif', 'tiff', 'jpg', 'jpeg', 'png', 'heic', 'heif', 'hif', 'exr'] as const;
-export const PHOTO_PICKER_EXTENSIONS = [...RAW_EXTENSIONS, ...RASTER_EXTENSIONS].flatMap((ext) => [ext, ext.toUpperCase()]);
+export const PHOTO_PICKER_EXTENSIONS = [...RAW_EXTENSIONS, ...RASTER_EXTENSIONS, 'spkvariant'].flatMap((ext) => [ext, ext.toUpperCase()]);

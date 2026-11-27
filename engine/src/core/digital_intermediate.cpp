@@ -113,6 +113,7 @@ struct FilmHost {
 
     // input-space linear RGB -> the film's raw exposure (`node_upsample`)
     void raw(const double rgb[3], double out[3]) const {
+        if (p.settings.rgb_to_raw_method == "mallett2019") { tc_b.apply(rgb, out); return; }
         double xyz[3];
         tc_b.apply(rgb, xyz);
         const double b = xyz[0] + xyz[1] + xyz[2];
@@ -276,7 +277,8 @@ bool di_constants(const Colour& colour, const Blob& blob, const Params& params,
     uint32_t ndim = 0;
     if (!blob.get("hanatos/spectra_lut", spectra, dims, ndim, error)) return false;
     Vec weights;
-    if (!tc_lut_weights(colour, blob, film, params.settings, film_sensitivity, weights, error)) return false;
+    if (params.settings.rgb_to_raw_method == "mallett2019") weights = film_sensitivity;
+    else if (!tc_lut_weights(colour, blob, film, params.settings, film_sensitivity, weights, error)) return false;
     Vec ref;
     if (!standard_illuminant(colour, blob, film.info.reference_illuminant, ref, error)) return false;
     const Vec& cmfs = colour.cmfs_1931_2deg();

@@ -70,6 +70,16 @@ void api_tests(const char* resources) {
         check(r.rgba16&&r.width==w&&r.height==h,"latitude render changed dimensions");
         std::vector<uint16_t> p(r.rgba16,r.rgba16+size_t(w)*h*4);if(cached)*cached=r.negative_was_cached!=0;spk_result_free(&r);return p;};
     const auto original=render();
+    // Five rows on the ±8 EV axis. A half-axis raised 1/16 means +1 EV.
+    auto table=[&](bool lift){std::string t;for(int row=0;row<5;++row)for(int i=0;i<129;++i){if(!t.empty())t+=",";double v=i/128.;if(lift&&row==1)v=std::min(1.,v+1./16.);t+=std::to_string(v);}return t;};
+    auto curve=[&](const std::string& t){const auto delta=std::string("{\"scene_curve\":\"")+t+"\"}";set(delta.c_str());};
+    curve(table(false));const auto neutral_curve=render();
+    unsigned max_code=0;for(size_t i=0;i<original.size();++i)max_code=std::max(max_code,unsigned(std::abs(int(original[i])-int(neutral_curve[i]))));
+    check(max_code<=2,"neutral scene table moved the render");
+    curve(table(true));bool curve_cached=true;const auto raised=render(&curve_cached);check(!curve_cached&&raised!=original,"scene curve failed to invalidate negative");
+    curve("");
+    check(spk_set_params(session.get(),R"({"scene_curve":"0,1,bad"})",nullptr)==SPK_ERR_USER,"malformed curve accepted");
+    check(render()==original,"invalid scene curve partially mutated state");
     set(R"({"scene_latitude_active":true,"scene_latitude_highlight_room":0,"scene_latitude_shadow_room":0})");
     check(render()==original,"active mapping with both branches off is not an exact bypass");
     set(R"({"scene_latitude_highlight_knee":1,"scene_latitude_highlight_room":2,"scene_latitude_shadow_knee":-1,"scene_latitude_shadow_room":2})");
@@ -99,6 +109,15 @@ int main(int argc,char** argv){try{
     std::string e;
     std::unique_ptr<spk::gpu::Gpu> gpu(spk::gpu::Gpu::create_vulkan(std::string(argv[1])+"/vulkan",e));check(bool(gpu),e);
     check(gpu->check_math_mode(e),e);double maximum=0;
+    { // EV curve: one stop on luminance is a scalar x2 gain, before the film.
+        std::vector<float> in={.1f,.2f,.3f,0.f,0.f,0.f,-.1f,.04f,.03f}, table(645);
+        for(size_t row=0;row<5;++row)for(size_t i=0;i<129;++i)table[row*129+i]=float(std::min(1.,i/128.+(row==1?1./16.:0.)));
+        auto src=gpu->upload(in.data(),in.size()*4,e),lut=gpu->upload(table.data(),table.size()*4,e),dst=gpu->alloc(in.size()*4,e);
+        const float p[]={129,8,.184f,.2126f,.7152f,.0722f,0};uint32_t n=3;
+        check(gpu->dispatch("spk_scene_curve",{spk::gpu::Arg::buf(src),spk::gpu::Arg::inline_bytes(p,7),spk::gpu::Arg::buf(lut),spk::gpu::Arg::inline_bytes(&n,1),spk::gpu::Arg::buf(dst)},n,e)&&gpu->flush(e),e);
+        std::vector<float> out;check(read_test_buffer(gpu.get(),dst,out,e),e);
+        for(size_t i=0;i<in.size();++i)check(std::abs(out[i]-2*in[i])<2e-6,"scene EV curve differs from scalar double oracle");
+    }
     for(const auto shape:{std::array<uint32_t,2>{137,79},std::array<uint32_t,2>{79,137}}){
         const auto w=shape[0],h=shape[1];std::vector<float> input(size_t(w)*h*3);
         for(size_t i=0;i<input.size()/3;++i){const float x=float(.184*std::exp2(-26.+52.*double(i%257)/256));

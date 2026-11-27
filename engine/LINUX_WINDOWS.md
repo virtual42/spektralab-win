@@ -201,7 +201,7 @@ A minimal client is `engine/tests/host_smoke.py` (`class Host`): write
 ## 6. Current migration boundary (2026-10-18)
 
 Scene latitude, Cineon DI, film edge/date back, BW product stocks and per-photo
-Lensfun correction are implemented and have targeted RTX 5070 Ti tests.
+Lensfun correction are implemented and have targeted Windows GPU tests.
 `WINDOWS_FULL_MIGRATION_PLAN.md` tracks broader migration and release validation.
 Contrast/tone masks and HDR output remain disabled upstream as well. HEIC is
 SDR HEVC input, EXR is flat RGB/Y input; unsupported variants fail explicitly.

@@ -103,7 +103,7 @@ does not need relinking. Deployment is an explicit build-script step.
 
 ## Validation
 
-The first validated build used Qt 6.11.3 / MinGW 13.1 on an RTX 5070 Ti:
+The first validated build used Qt 6.11.3 / MinGW 13.1 on an Windows GPU:
 16 engine CTests passed, followed by the real 4688 x 7028 ARW scene test below.
 The same decoded input produced byte-identical deterministic RGBA16 full and
 print-edit outputs under this compiler and the existing GCC 15.2 baseline.

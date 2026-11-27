@@ -19,8 +19,9 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+# Legacy root build output; do not hide future source folders named lib.
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -315,12 +316,12 @@ modern_UI/Spektrafilm/Spektrafilm/Resources/engine/
 # Local-only: working notes for the people and agents building this
 #
 # `handoff/` is the session-to-session record (HANDOFF-*.md and the design
-# references), and `CLAUDE.md` is the agent's entry point. Both stay on the
-# machine that works on the product and are not part of the public repository;
-# code comments that cite "HANDOFF-… §n" refer to them. `AGENTS.md` and
-# ARCHITECTURE.md stay tracked.
+# references). The root AGENTS.md and CLAUDE.md hold local agent instructions.
+# Code comments that cite "HANDOFF-… §n" refer to these local notes.
+# ARCHITECTURE.md stays tracked.
 /handoff/
 /CLAUDE.md
+/AGENTS.md
 
 # The same goes for the design records, the product notes, the research
 # notebooks and the drawings (2026-10-13). The repository carries what the
@@ -371,3 +372,126 @@ desktop/src-tauri/host-staging/
 desktop/test-results/
 desktop/playwright-report/
 desktop/src-tauri/tauri.bundle.json
+
+# User library packages, source recipes and edits (never project resources).
+*.spkcatalog/
+*.spksession/
+*.spkvariant
+*.spektradouble
+
+# Portable runtime data at the checkout root (never a source/resource rule).
+/Data/
+/Cache/
+/portable.json
+/Models/
+
+# Private material in a developer checkout, including camera tests and QA captures.
+# Keep these rules in the repository so a fresh clone gets the same protection.
+/.local/
+/private/
+/.secrets/
+/photos-local/
+/samples-local/
+/reports-local/
+# Machine-specific acceptance reports retained in local checkouts.
+/RAF-102MP-TEST-20261029.md
+/desktop/docs/PR23-INTEGRATION-20261029.md
+/engine/WINDOWS_MIGRATION_VALIDATION_20261018.md
+/scratch/
+/work/
+/outputs/
+/validation/
+SpektraLab-*-windows-x64-*-portable/
+EBWebView/
+/.aws/
+/.ssh/
+/.codex/
+/.agents/
+.git-credentials
+.npmrc
+.netrc
+_netrc
+.pypirc
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+*.pfx
+*.p12
+*.key
+*.pem
+*.ppk
+*.p8
+*.jks
+id_ed25519
+id_ecdsa
+id_dsa
+id_rsa
+*.dmp
+*.onnx
+*.spektra.json
+*.spektrapair
+*.joblog.jsonl
+*.[xX][mM][pP]
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+# User photos, exports and bundled test sessions can carry paths, GPS and camera IDs.
+# Match uppercase camera extensions on case-sensitive Git clients too.
+*.3[fF][rR]
+*.[aA][rR][iI]
+*.[aA][rR][wW]
+*.[bB][aA][yY]
+*.[cC][rR][23wW]
+*.[dD][cC][rR]
+*.[dD][nN][gG]
+*.[eE][rR][fF]
+*.[fF][fF][fF]
+*.[gG][pP][rR]
+*.[iI][iI][qQ]
+*.[kK]25
+*.[kK][dD][cC]
+*.[mM][eE][fF]
+*.[mM][oO][sS]
+*.[mM][rR][wW]
+*.[nN][eE][fF]
+*.[nN][rR][wW]
+*.[oO][rR][fF]
+*.[pP][eE][fF]
+*.[rR][aA][fFwW]
+*.[rR][wW][2lL]
+*.[sS][rR][2fFwW]
+*.[xX]3[fF]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[hH][eE][iI][cCfF]
+*.[hH][iI][fF]
+*.[eE][xX][rR]
+*.[aA][vV][iI][fF]
+*.[wW][eE][bB][pP]
+*.[zZ][iI][pP]
+*.7[zZ]
+*.[rR][aA][rR]
+
+# Published UI art, existing documentation images and audited license bundles.
+!/desktop/src-tauri/icons/*.png
+!/modern_UI/Spektrafilm/Spektrafilm/Resources/FilmCovers/*.jpg
+!/screenshots/Screenshot_English.png
+!/screenshots/Screenshot_ZH_HANS.png
+!/screenshots/windows-editor-split-view.png
+!/screenshots/natural_halation.png
+!/screenshots/physically_accurate_grain.png
+!/desktop/docs/linux-crop-tool-real-host.png
+!/desktop/docs/linux-export-real-host.png
+!/desktop/docs/linux-real-host-cr2.png
+!/desktop/docs/linux-white-balance-real-host.png
+!/license/windows-runtime-notices.zip
+!/license/windows-classic-notices.zip

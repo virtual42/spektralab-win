@@ -55,6 +55,7 @@ interface SchemaField {
   layer: string;
   live: boolean;
   range?: number[];
+  default?: Value;
 }
 
 const FIELDS = schemaFields as SchemaField[];
@@ -103,6 +104,7 @@ const DEFAULTS: Record<string, Value> = {
 };
 
 function defaultFor(f: SchemaField): Value {
+  if (f.default !== undefined) return f.default;
   if (f.name in DEFAULTS) return DEFAULTS[f.name]!;
   switch (f.type) {
     case 'bool':
@@ -151,7 +153,7 @@ interface Session {
 
 /** What `hello.methods` lists: every method `dispatch` answers. */
 const METHODS = [
-  'hello', 'ping', 'shutdown', 'cancel', 'params_schema', 'print_lut_catalog', 'memory_report', 'probe', 'thumbnail',
+  'hello', 'ping', 'shutdown', 'cancel', 'params_schema', 'print_lut_catalog', 'memory_report', 'set_preview_workload', 'probe', 'thumbnail',
   'open', 'open_pair', 'update_pair', 'redecode', 'close', 'set_params', 'get_params', 'solve', 'render', 'render_view', 'scene_latitude', 'overscan_geometry',
   'render_source', 'preview_stock_lut', 'progress', 'export_image', 'export_frame', 'export_cineon', 'render_proof', 'export_cube', 'export_di',
 ];
@@ -370,6 +372,9 @@ export class MockHost {
         };
       case 'print_lut_catalog':
         return { result: { stocks: [] } };
+      case 'set_preview_workload':
+        if (!['low','balanced','full'].includes(String(p.mode))) throw new HostError('bad_request', 'Unknown preview workload');
+        return { result: {} };
       case 'memory_report':
         return { result: { persistent: { bytes: 0 }, sessions: [] } };
       case 'probe': {

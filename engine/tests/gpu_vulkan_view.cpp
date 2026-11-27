@@ -98,6 +98,23 @@ void cineon_tests(const std::string& resources){
  }
  std::puts("Cineon shader: 2048 reference pixels, blue compensation, dedicated raw codes, unmodified editor cache and DI view passed");
 }
+void gamut_tests(const std::string& resources){
+ std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
+ const float px[]={.5,.5,.5,1,0,0,0,0,1,0,1,0};Image in;in.w=4;in.h=1;in.c=3;in.buf=gpu->upload(px,sizeof px,e);check(bool(in.buf),e);
+ auto transform=json(R"({"source_color_space":"ProPhoto RGB","target_color_space":"ProPhoto RGB","gamut_check":{"matrix":[2,-1,0,0,1,0,0,0,1]}})");
+ view::Request q;q.rgba16=true;view::Result baseline,warning,restored;check(view::process(gpu.get(),in,q,transform,nullptr,0,baseline,e),e);
+ q.gamut_check="srgb";check(view::process(gpu.get(),in,q,transform,nullptr,0,warning,e),e);
+ for(unsigned c=0;c<4;++c){check(value(baseline,c)==value(warning,c),"gamut warning changed neutral gray");check(value(baseline,8+c)==value(warning,8+c),"gamut warning transposed the matrix");}
+ check(value(warning,4)==65535&&value(warning,5)==0&&value(warning,6)==65535,"out-of-gamut red lacks checker");
+ q.gamut_check.clear();check(view::process(gpu.get(),in,q,transform,nullptr,0,restored,e)&&restored.pixels==baseline.pixels,"gamut overlay contaminated the source/export view");
+ // Cross the minimum Vulkan single-row dispatch limit (65535 * 256).
+ // A zero-initialized tail must become one: skipped row dispatch cannot pass.
+ const uint32_t n=65535u*256u+257u;std::vector<float> input(size_t(n)*3,1.f);const float matrix[]={2,0,0,0,1,0,0,0,1};
+ auto source=gpu->upload(input.data(),input.size()*4,e),mask=gpu->alloc_zeroed(size_t(n)*4,e);check(source&&mask,e);
+ check(gpu->dispatch("spk_view_gamut",{gpu::Arg::buf(source),gpu::Arg::inline_bytes(matrix,9),gpu::Arg::inline_bytes(&n,1),gpu::Arg::buf(mask)},n,e)&&gpu->flush(e),e);
+ for(uint32_t index:{0u,65535u*256u-1,65535u*256u,n-1}){float got=0;check(gpu->read(mask.get(),size_t(index)*4,&got,4,e)&&got==1,"large-frame dispatch missed pixels beyond first workgroup row");}
+ std::puts("Gamut: linear matrix direction, neutral protection, overlay isolation and >16.7MP dispatch passed");
+}
 void process_tests(const std::string& resources){
  std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
  const uint32_t W=256,H=256;std::vector<uint16_t> px(size_t(W)*H*4);
@@ -121,11 +138,36 @@ void process_tests(const std::string& resources){
  int maxerr=0;
  for(size_t i=0;i<px.size();++i)if(i%4!=3){double x=double(px[i])/65535;auto want=quant(std::pow(std::pow(x,2.2)*2,1/2.2));maxerr=std::max(maxerr,std::abs(int(value(r,i))-want));}
  check(maxerr<=3,"ProPhoto exposure CPU oracle exceeds 3 UNORM16 codes: "+std::to_string(maxerr));
+ // Detail uses the same graded and rotated raster, including partial edge cells.
+ q.geometry=json("{\"quarterTurns\":1,\"crop\":{\"x\":0.1,\"y\":0.2,\"width\":0.75,\"height\":0.6}}");
+ view::Result whole,tile;check(view::process(gpu.get(),packed,q,identity,nullptr,0,whole,e),e);
+ q.detail_grid={3,2,1,0,3,1};check(view::process(gpu.get(),packed,q,identity,nullptr,0,tile,e),e);
+ const uint32_t x0=whole.width/3;
+ check(tile.width==whole.width-x0 && tile.height==whole.height/2 && tile.detail_width==whole.width && tile.detail_height==whole.height,"detail grid dimensions");
+ for(uint32_t y=0;y<tile.height;++y)
+   check(std::equal(tile.pixels.begin()+size_t(y)*tile.width*8,tile.pixels.begin()+size_t(y+1)*tile.width*8,
+                    whole.pixels.begin()+(size_t(y)*whole.width+x0)*8),"detail differs from the same full pixels");
+ q.detail_grid={};q.geometry=Json::object();
  q.adjustments=json("{\"curves\":{\"rgb\":{\"points\":[[0,0.1],[1,0.9]]}}}");
  check(view::process(gpu.get(),packed,q,identity,nullptr,0,r,e),e);maxerr=0;
  for(size_t i=0;i<px.size();++i)if(i%4!=3)maxerr=std::max(maxerr,std::abs(int(value(r,i))-quant(.1+.8*double(px[i])/65535)));
  check(maxerr<=2,"curve LUT interpolation exceeds 2 UNORM16 codes");
  q.adjustments=Json::object();q.geometry=json("{\"quarterTurns\":1}");
+ {
+   view::Request region;region.rgba16=true;region.mask_frame=masks::frame_for({},W,H);
+   region.adjustments=json(R"({"vignette":{"amount":-65},"grade":{"clarity":25,"grain":40},"masks":[{"parts":[{"kind":"linear","join":"add","points":[{"x":0.1,"y":0.2},{"x":0.8,"y":0.7}]}],"deltas":{"exposure":0.8},"grade":{"glow":45,"sharpen":60}}]})");
+   view::Result reference;
+   check(view::process(gpu.get(),packed,region,identity,nullptr,0,reference,e),e);
+   for(const auto& grid:std::vector<std::array<uint32_t,6>>{{7,5,2,1,4,4},{7,5,6,3,7,5}}){
+     region.detail_grid=grid;view::Result patch;
+     check(view::process(gpu.get(),packed,region,identity,nullptr,0,patch,e),e);
+     const uint32_t left=W*grid[2]/grid[0],top=H*grid[3]/grid[1];
+     for(uint32_t row=0;row<patch.height;++row)
+       check(!std::memcmp(patch.pixels.data()+size_t(row)*patch.width*8,
+                          reference.pixels.data()+(size_t(row+top)*W+left)*8,size_t(patch.width)*8),
+             "native detail differs from full raster with vignette, grain, overlapping spatial passes and a mask");
+   }
+ }
  check(view::process(gpu.get(),packed,q,identity,nullptr,0,r,e),e);
  for(uint32_t y=0;y<H;++y)for(uint32_t x=0;x<W;++x)for(uint32_t c=0;c<4;++c)
    check(value(r,(y*W+x)*4+c)==px[((H-1-x)*W+y)*4+c],"quarter turn must preserve each source code");
@@ -150,6 +192,45 @@ void process_tests(const std::string& resources){
  check(view::process(gpu.get(),packed,q,transfer,nullptr,0,r,e),e);
  check_rgb(gpu.get(),packed,q,transfer,r);
  std::puts("view pixels: exhaustive identity/RGB8/RGB16 packing, odd tails, grade, curves, geometry, validation, transfer passed");
+}
+void mac_grade_tests(const std::string& resources){
+ std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
+ constexpr uint32_t n=512;std::vector<uint16_t> px(n*4);
+ for(unsigned i=0;i<n;++i){px[i*4]=quant(double((i*37)%509)/509);px[i*4+1]=quant(double((i*71)%509)/509);px[i*4+2]=quant(double((i*113)%509)/509);px[i*4+3]=65535;}
+ Image input;input.w=n;input.h=1;input.c=2;input.buf=gpu->upload_persistent(px.data(),px.size()*2,e);check(bool(input.buf),e);
+ const Json identity=json("{\"source_color_space\":\"ProPhoto RGB\",\"target_color_space\":\"ProPhoto RGB\"}");
+ view::Request q;q.rgba16=true;view::Result base,r;
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,base,e),e);
+ q.adjustments=json("{\"vibrance\":0,\"hsl\":{},\"channelMixer\":{},\"curves\":{\"parametric\":{}}}");
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,r,e)&&r.pixels==base.pixels,"new neutral controls changed legacy pixels");
+ for(int amount:{-100,47,100}){
+  q.adjustments=Json::object();q.adjustments.set("vibrance",Json(double(amount)));
+  check(view::process(gpu.get(),input,q,identity,nullptr,0,r,e),e);
+  for(unsigned i=0;i<n;++i){double c[3];for(int k=0;k<3;++k)c[k]=double(px[4*i+k])/65535;
+   const double mx=*std::max_element(c,c+3),mn=*std::min_element(c,c+3),sat=mx>1e-4?std::clamp((mx-mn)/mx,0.,1.):0;
+   const double l=.2126*c[0]+.7152*c[1]+.0722*c[2],gain=1+amount/100.*(1-sat);
+   for(int k=0;k<3;++k)check(std::abs(int(value(r,4*i+k))-int(quant(l+(c[k]-l)*gain)))<=2,"vibrance differs from double-precision oracle");
+  }
+ }
+ q.adjustments=json("{\"channelMixer\":{\"red\":{\"red\":-100,\"green\":100},\"green\":{\"green\":-100,\"blue\":100},\"blue\":{\"blue\":-100,\"red\":100}}}");
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,r,e),e);
+ for(unsigned i=0;i<n;++i)for(unsigned k=0;k<3;++k)check(value(r,4*i+k)==px[4*i+(k+1)%3],"mixer output rows were transposed");
+ q.adjustments.set("enabled",Json(false));q.adjustments.set("vibrance",Json(70.));
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,r,e)&&r.pixels==base.pixels,"disabled grade applied new controls");
+ // Analytic HSL reference: red's chroma is unchanged while luminance +100
+ // scales the whole colour by 1.5; cyan and neutrals do not take this band.
+ std::vector<uint16_t> colours={32768,6554,6554,65535,6554,32768,32768,65535,26214,26214,26214,65535};
+ input.w=3;input.buf=gpu->upload_persistent(colours.data(),colours.size()*2,e);check(bool(input.buf),e);
+ q.adjustments=json("{\"hsl\":{\"red\":{\"luminance\":100}}}");
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,r,e),e);
+ for(unsigned i=0;i<3;++i)for(unsigned k=0;k<3;++k)check(std::abs(int(value(r,4*i+k))-int(quant(double(colours[4*i+k])/65535*(i==0?1.5:1.))))<=2,"HSL luminance changed wrong hue or grey");
+ q.adjustments=json("{\"curves\":{\"parametric\":{\"rgb\":{\"shadows\":100}}}}");
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,r,e),e);
+ check(value(r,1)>colours[1]+2000,"parametric shadows did not reach the GPU curve table");
+ for(const char* bad:{"{\"vibrance\":101}","{\"hsl\":[]}","{\"hsl\":{\"red\":{\"hue\":101}}}","{\"channelMixer\":{\"green\":false}}","{\"curves\":{\"parametric\":{\"rgb\":{\"shadowSplit\":0.6}}}}"}){
+  q.adjustments=json(bad);check(!view::process(gpu.get(),input,q,identity,nullptr,0,r,e),"invalid new grade accepted");
+ }
+ std::puts("Mac grade: neutral compatibility, vibrance oracle, HSL isolation, mixer rows, parametric curve, bypass and validation passed");
 }
 void cache_tests(const std::string& resources){
  using Engine=std::unique_ptr<spk_engine,decltype(&spk_engine_destroy)>;Engine engine(spk_engine_create(resources.c_str(),nullptr),spk_engine_destroy);check(bool(engine),spk_last_error(nullptr));
@@ -199,7 +280,7 @@ void proof_tests(const std::string& resources){
  std::string e;Blob blob;Colour colour;check(blob.open(resources+"/spektrafilm_constants.bin",e)&&colour.init(blob,e),e);
  for(const char* space:{"sRGB","Display P3","ProPhoto RGB","Adobe RGB (1998)","ITU-R BT.2020"})for(bool sixteen:{false,true}){
   view::Request q;q.export_intent=true;q.output_channels=3;q.rgba16=sixteen;q.target_space=space;q.long_edge=23;
-  q.adjustments=json("{\"exposure\":0.7,\"saturation\":35}");q.geometry=json("{\"quarterTurns\":1,\"crop\":{\"x\":0.1,\"y\":0.1,\"width\":0.8,\"height\":0.8}}");
+  q.adjustments=json("{\"exposure\":0.7,\"saturation\":35,\"vibrance\":37,\"hsl\":{\"blue\":{\"hue\":21,\"luminance\":-18}},\"channelMixer\":{\"red\":{\"green\":12}},\"curves\":{\"parametric\":{\"rgb\":{\"shadows\":24}}}}");q.geometry=json("{\"quarterTurns\":1,\"crop\":{\"x\":0.1,\"y\":0.1,\"width\":0.8,\"height\":0.8}}");
   view::Result file,proof,repeat;check(view::render(s.get(),q,file,e),e);
   q.proof_long_edge=11;q.proof_display="sRGB";check(view::render(s.get(),q,proof,e),e);
   check(proof.print_cached&&proof.file_width==file.width&&proof.file_height==file.height,"proof changed full-tier film or recipe dimensions");
@@ -346,4 +427,4 @@ void residency_tests(const std::string& resources){
  std::puts("view residency: exact random pixels, aliases, rollback, automatic restore, RNG continuation and suspended-close cleanup passed");
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"resource directory required");process_tests(argv[1]);cache_tests(argv[1]);proof_tests(argv[1]);cineon_tests(argv[1]);residency_tests(argv[1]);return 0;}catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}
+int main(int argc,char** argv){try{check(argc==2,"resource directory required");process_tests(argv[1]);gamut_tests(argv[1]);mac_grade_tests(argv[1]);cache_tests(argv[1]);proof_tests(argv[1]);cineon_tests(argv[1]);residency_tests(argv[1]);return 0;}catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}

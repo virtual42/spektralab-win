@@ -22,6 +22,13 @@ cache is capacity-limited and optional, so a miss or disabled/unwritable cache
 causes a preview to be regenerated. Bottom filmstrip thumbnails also have a
 separate in-memory cache; not all thumbnail work persists between sessions.
 
+Returning to a photo in Fit view can display its completed film render directly
+from RAM or the portable disk cache. A matching live preview can be displayed
+while the full render finishes. The key covers the source, edit recipe, display
+colour space, output size and precision. The active source still opens for RAW
+tools. Recent matching exposure and latitude readings can also be reused during
+the session. Exports render from the original and their own output recipe.
+
 There is currently no folder file-system watcher. Adding a photo while the
 folder is already open does not immediately add it to the filmstrip: reopen
 the folder to rescan it. Existing source edits and sidecars are not rewritten

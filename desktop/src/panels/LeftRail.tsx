@@ -1,22 +1,21 @@
-// LeftRail.tsx — "Film and Print" (`Panels/LeftPanel.swift`):
-// Navigator · Settings Clipboard · Film · Film Edge · Date Back · Print · Crop
-// · Enlarger. Everything here runs in the engine except Crop (geometry, one
-// draw).
+import { tf } from '../i18n';
 
+import { RailPanel, RailTabs } from '../controls/RailTabs';
+import { settingsStore, useSettings } from '../state/settings';
+import { HistorySection } from './History';
 import { useEffect, useRef } from 'react';
-import { ScrubSlider, Section, ToggleRow, PillMenu, Checkbox, signed } from '../controls/controls';
-import { FlipH, FlipV, RotateLeft, RotateRight } from '../controls/icons';
+import { ScrubSlider, Section, SectionList, ToggleRow, PillMenu, Checkbox, signed } from '../controls/controls';
 import { t, tz, useI18n } from '../i18n';
 import {
   copySettings,
   pasteSettings,
-  setGeometry,
   setPages,
   setParams,
   selectFilmStock,
   resetFilmStock,
   toggleNoFilm,
   selectPrintStock,
+  useRecommendedPrintStock,
   syncSettings,
   useSession,
   zoomToFit,
@@ -29,51 +28,49 @@ import {
   enlargerParams,
   setEnlarger,
   resetEnlarger,
+  solveNow,
   updatePair,
   canMakePair,
   makePair,
 } from '../state/session';
 import { EDGE_FORMATS, dateCamera, dateEffective, datePrints, edgeEffective, stockSupportsEdge } from '@shared/filmEdge';
 import { CLIPBOARD_GROUPS, type ClipboardGroup } from '@shared/clipboard';
-import {
-  CROP_ASPECT_PICKER,
-  type CropAspect,
-  aspectCanonical,
-  aspectHasOrientation,
-  aspectIsPortrait,
-  aspectLabel,
-  aspectTransposed,
-  outputSize,
-  straightened,
-  turned,
-  withAspect,
-} from '@shared/geometry';
+import { outputSize } from '@shared/geometry';
 import { clamp } from '@shared/params';
 import { useOutput } from '../canvas/output';
 import { paintOutput } from '../canvas/colorSpace';
 import { StockList } from './StockList';
+import { DiffusionSection } from './Diffusion';
+import { PrintChemistry, SimulationMethods } from './SimulationMethods';
+import { FilmBrowser } from './FilmBrowser';
 import { unsupportedReason } from './gate';
-import { PairSection } from './PairSection';
+import { LightLeaksSection } from './LightLeaks';
+import { LookPresetsSection } from './LookPresets';
 
 export function LeftRail() {
-  const { t: tr } = useI18n();
-  return (
-    <aside className="rail left" data-testid="left-rail">
-      <div className="rail-header">{tr('railFilmAndPrint')}</div>
-      <div className="hairline" />
-      <div className="rail-scroll">
-        <NavigatorSection />
-        <PairSection />
-        <ClipboardSection />
-        <FilmSection />
-        <FilmEdgeSection />
-        <DateBackSection />
-        <PrintSection />
-        <CropSection />
-        <EnlargerSection />
-      </div>
-    </aside>
-  );
+  const {t:tr} = useI18n();
+  const active = useSettings(s => s.leftModule);
+  return <aside className="rail left" data-testid="left-rail">
+    <RailTabs label={tr('railFilmAndPrint')} value={active} onChange={v => settingsStore.getState().set('leftModule',v)} options={[
+      {value:'materials',label:tz('Materials','材料')}, {value:'process',label:tz('Process','工艺')}, {value:'presets',label:tz('Presets','预设')}, {value:'history',label:tz('History','历史')},
+    ]}/>
+    <RailPanel name="materials" active={active === 'materials'}><div className="rail-scroll">
+      <SectionList scope="materials"><NavigatorSection key="navigator"/><FilmSection key="film"/><PrintSection key="print"/></SectionList>
+    </div></RailPanel>
+    <RailPanel name="process" active={active === 'process'}><div className="rail-scroll">
+      <EnlargerSection />
+      <SectionList scope="process"><SimulationMethods key="simulation-methods"/><PrintControls key="print-controls"/><FilmEdgeSection key="filmEdge"/><LightLeaksSection key="lightLeaks"/><DateBackSection key="dateBack"/></SectionList>
+    </div></RailPanel>
+    <RailPanel name="presets" active={active === 'presets'}><div className="rail-scroll">
+      <SectionList scope="presets"><LookPresetsSection key="lookPresets"/><ClipboardSection key="clipboard"/></SectionList>
+    </div></RailPanel>
+    <RailPanel name="history" active={active === 'history'}><div className="rail-scroll"><HistorySection/></div></RailPanel>
+  </aside>;
+}
+
+function PrintControls() {
+  const printing = useSession(s => !s.sidecar.params.scanFilm && !s.sidecar.params.digitalIntermediate && s.sidecar.params.printEffects);
+  return printing ? <><PrintChemistry/><DiffusionSection enlarger/></> : null;
 }
 
 // ---------------------------------------------------------------- Navigator
@@ -156,10 +153,19 @@ function NavigatorBox({ vis, aspect }: { vis: { x: number; y: number; w: number;
 const GROUP_LABEL: Record<ClipboardGroup, () => string> = {
   filmAndPaper: () => t('clipFilmAndPaper'),
   exposure: () => t('clipExposure'),
-  whiteBalance: () => t('clipWhiteBalance'),
+  whiteBalance: () => tz('Input white balance','输入白平衡'),
+  inputNoise:()=>tz('Input denoise','输入降噪'),calibration:()=>tz('Calibration','相机校准'),printFilters:()=>tz('Print filters','印相滤色'),
+  grading:()=>tz('Color grading','三向调色'),points:()=>tz('Point color','点颜色'),effects:()=>tz('Effects','成片效果'),detail:()=>tz('Detail','成片细节'),
   filmEffects: () => t('clipFilmEffects'),
   printEffects: () => t('clipPrintEffects'),
   scenePlacement: () => t('clipScenePlacement'),
+  light: () => tz('Post-Dev Light', '成片光线'),
+  curve: () => tz('Post-Dev Curves', '成片曲线'),
+  colour: () => tz('Post-Dev Colour', '成片色彩'),
+  sceneMasks: () => tz('Scene masks', '显影前蒙版'),
+  adaptiveMasks: () => tz('Re-detect masks on each photo','在每张目标照片重新识别蒙版'),
+  printMasks: () => tz('Print masks', '成片蒙版'),
+  crop: () => tz('Framing and final crop', '取景与成片裁剪'),
 };
 
 function ClipboardSection() {
@@ -189,7 +195,7 @@ function ClipboardSection() {
           {others > 0 ? t('clipSyncTo').replace('%d', String(others)) : t('clipSync')}
         </button>
       </div>
-      <div className="caption">{clip ? tz(`Holds: ${clip.sourceName} · ${clip.groups.length} groups`, `内容：${clip.sourceName} · ${clip.groups.length} 组`) : t('clipEmpty')}</div>
+      <div className="caption">{clip ? tf("Holds: {{n0}} · {{n1}} groups", "内容：{{n0}} · {{n1}} 组", { n0: clip.sourceName, n1: clip.groups.length }) : t('clipEmpty')}</div>
     </Section>
   );
 }
@@ -220,15 +226,13 @@ function FilmSection() {
         { label: resetHelp, onSelect: resetFilmStock, divider: true },
         {
           label: t('helpUseFilmPaper'),
-          disabled: !catalog.stock(film)?.targetPrint,
-          onSelect: () => {
-            const tp = catalog.stock(film)?.targetPrint;
-            if (tp) selectPrintStock(tp);
-          },
+          disabled: !catalog.recommendedPaper(film),
+          onSelect: useRecommendedPrintStock,
+          testId: 'use-recommended-paper',
         },
       ]}
     >
-      <StockList rows={rows} selected={film} onSelect={selectFilmStock} testId="film-list" />
+      <FilmBrowser rows={rows} selected={film} onSelect={selectFilmStock} />
       {noFilm && <p className="caption" data-testid="no-film-state">{supportsBypass
         ? tz('Film simulation is off. Post-processing and crop still apply.', '已关闭胶片模拟，后期调整与裁剪仍然生效。')
         : tz('This engine cannot show this saved source view. Choose a film to restore simulation.', '当前引擎无法显示保存的无胶片视图，请选择胶片以恢复模拟。')}</p>}
@@ -269,6 +273,7 @@ function FilmEdgeSection() {
         ]}
         onChange={(v) => set({ view: v })}
       />
+      {fe.format.startsWith('120_') && <PillMenu label={tz('Perforations', '齿孔')} value={fe.perforation} disabled={off} options={[{ value: 'none', label: tz('None', '无') }, { value: 'ks65', label: tz('Slit 65 mm cine', '65 mm 电影胶片裁切') }]} onChange={perforation => set({ perforation })} />}
       {!pair && <div className="row"><span className="row-label">{tz('Framing', '取景')}</span>
         <button className="pill-menu" disabled={off || !selection} onClick={() => setTool(tool === 'crop' ? 'select' : 'crop')}>{tool === 'crop' ? tz('Done', '完成') : tz('Frame', '取景')}</button>
         <button className="icon-btn" disabled={off || !selection} onClick={flipFilmGate} title={tz('Swap gate orientation', '切换片窗横竖方向')}>↔</button></div>}
@@ -298,6 +303,7 @@ function DateBackSection() {
   const effective = dateEffective(d, edge, gate);
   return (
     <Section id="dateBack" title={t('sectionDateBack')} unsupported={reason}>
+      <PillMenu label={tz('Data position', '数据位置')} value={d.dataPlacement} options={[{ value: 'gap', label: tz('Between frames', '画幅间') }, { value: 'perfs', label: tz('Between perforations', '齿孔间') }]} onChange={dataPlacement => set({ dataPlacement })} />
       <ToggleRow label={t('dateImprint')} on={d.active} disabled={!gate.dateImprint} reason={reason ?? undefined} onChange={(v) => set({ active: v })} testId="date-back-enable" />
       <PillMenu
         label={t('dateFace')}
@@ -385,85 +391,11 @@ function PrintSection() {
   );
 }
 
-// --------------------------------------------------------------------- Crop
-
-function CropSection() {
-  const g = useSession((s) => s.sidecar.geometry);
-  const gateHeld = useSession((s) => edgeEffective(s.sidecar.params.filmEdge, s.gate));
-  const pair = useSession((s) => s.pair);
-  const native = useSession((s) => s.nativeSize);
-  const size = native ?? { width: 3000, height: 2000 };
-  const out = native ? outputSize(g, native) : null;
-  const portrait = aspectIsPortrait(g.aspect);
-  if (pair) return null;
-  return (
-    <Section
-      id="crop"
-      title={t('sectionCrop')}
-      onReset={() => setGeometry(() => ({ ...g, crop: { x: 0, y: 0, width: 1, height: 1 }, angle: 0, aspect: 'free', intendedSize: null, lockedRatio: null }))}
-      resetHelp={t('helpResetCrop')}
-      menu={[
-        { label: t('helpCropWholeFrame'), onSelect: () => setGeometry((q) => ({ ...q, crop: { x: 0, y: 0, width: 1, height: 1 }, intendedSize: null })) },
-        { label: t('helpStraightenZero'), onSelect: () => setGeometry((q) => straightened(q, 0, size)) },
-      ]}
-    >
-      <div className="row">
-        <span className="row-label">{t('cropAspect')}</span>
-        <PillMenu<CropAspect>
-          fill
-          disabled={gateHeld}
-          reason={tz('The film format holds the framing ratio. Change it in Film Edge.', '片边画幅限定取景比例，请在片边中调整。')}
-          value={aspectCanonical(g.aspect)}
-          options={CROP_ASPECT_PICKER.map((a) => ({ value: a, label: a === 'free' ? t('cropAspectFree') : a === 'original' ? t('cropAspectOriginal') : aspectLabel(a) }))}
-          onChange={(a) => setGeometry((q) => withAspect(q, portrait && aspectHasOrientation(a) ? aspectTransposed(a) : a, size))}
-          testId="crop-aspect"
-        />
-        <Checkbox
-          on={portrait}
-          disabled={gateHeld || !aspectHasOrientation(g.aspect)}
-          label={tz('Portrait', '竖向')}
-          onChange={() => setGeometry((q) => withAspect(q, aspectTransposed(q.aspect), size))}
-        />
-      </div>
-      <ScrubSlider
-        label={t('cropStraighten')}
-        sublabel={tz('Ctrl-drag a horizon or vertical on the canvas', '按住 Ctrl 拖动画布上的水平线或垂直线')}
-        value={g.angle}
-        range={[-45, 45]}
-        snap={0.5}
-        format={(v) => signed(1)(v) + '°'}
-        onChange={(v) => setGeometry((q) => straightened(q, v, size), { coalesce: true })}
-        testId="straighten"
-      />
-      <div className="row">
-        <span className="row-label">{t('cropRotate')}</span>
-        <button className="icon-btn" title={tz('Rotate Left (Ctrl+Alt+[)', '向左旋转（Ctrl+Alt+[）')} onClick={() => setGeometry((q) => turned(q, -1))}>
-          <RotateLeft />
-        </button>
-        <button className="icon-btn" title={tz('Rotate Right (Ctrl+Alt+])', '向右旋转（Ctrl+Alt+]）')} onClick={() => setGeometry((q) => turned(q, 1))} data-testid="rotate-right">
-          <RotateRight />
-        </button>
-        <button className="icon-btn" title={tz('Flip Horizontally', '水平翻转')} onClick={() => setGeometry((q) => ({ ...q, flipH: !q.flipH }))}>
-          <FlipH />
-        </button>
-        <button className="icon-btn" title={tz('Flip Vertically', '垂直翻转')} onClick={() => setGeometry((q) => ({ ...q, flipV: !q.flipV }))}>
-          <FlipV />
-        </button>
-      </div>
-      {out && (
-        <div className="caption num" data-testid="crop-size">
-          {out.width} × {out.height} · {((out.width * out.height) / 1e6).toFixed(1)} MP
-        </div>
-      )}
-    </Section>
-  );
-}
-
 // ----------------------------------------------------------------- Enlarger
 
 function EnlargerSection() {
   const state = useSession((s) => s), p = enlargerParams(state);
-  const side = state.pair && state.pairLayer !== 'film' ? state.pairLayer : null;
+  const side = state.pair && state.pair.kind!=='doubleExposure' && state.pairLayer !== 'film' ? state.pairLayer : null;
   const hole = side ? state.pair?.[side] : null;
   return (
     <Section
@@ -472,6 +404,9 @@ function EnlargerSection() {
       onReset={resetEnlarger}
       resetHelp={t('helpResetEnlarger')}
     >
+      <button className="btn" data-testid="process" disabled={!state.engineSession || state.developing}
+        title={tz('Meter the frame and reset yellow and magenta shifts to the neutral filter pack.', '测光，并将黄、品红滤色偏移恢复到中性搭配。')}
+        onClick={() => void solveNow()}>{tz('Auto balance', '自动配光')}</button>
       {side && hole && <PillMenu label={tz('Print scope', '印放范围')} value={hole.printScope}
         options={[{ value: 'frame', label: tz('Frame', '这一格') }, { value: 'film', label: tz('+ Film', '+ 胶片') }]}
         onChange={(v) => updatePair((p) => ({ ...p, [side]: { ...p[side]!, printScope: v } }))} />}
@@ -507,16 +442,14 @@ function EnlargerSection() {
       />
       <ScrubSlider
         label={t('enlargerPreflash')}
-        sublabel="×100"
-        value={p.preflashExposure * 100}
-        range={[0, 3]}
-        snap={0.25}
+        sublabel=""
+        value={p.preflashExposure * 5}
+        range={[0, 1]}
+        snap={0.01}
         disabled={!p.printEffects}
         reason={t('reasonPrintEffectsOff')}
-        onChange={(v) => setEnlarger((q) => ({ ...q, preflashExposure: clamp(v / 100, 0, 0.03) }))}
+        onChange={(v) => setEnlarger((q) => ({ ...q, preflashExposure: clamp(v / 5, 0, 0.2) }))}
       />
     </Section>
   );
 }
-
-void sessionStore;

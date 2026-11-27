@@ -1,3 +1,4 @@
+import { GUIDE_NAMES, asymmetricGuide } from '../shared/cropGuides';
 // keys.ts — the window's keyboard: Ctrl shortcuts (the menu's accelerators
 // also land here in the browser build) and Capture One's single-key ones.
 //
@@ -8,7 +9,8 @@
 // characters, arrows and delete to a focused editable element. Ctrl/Alt
 // combinations and Return/Enter/Esc/Tab are not typing keys.
 
-import { makePair, setAdjustments, setGeometry, selectRelative, setOriginal, setTool, toggleCompare, undo, redo, zoomStep, zoomTo, zoomToFit, currentFitZoom, copySettings, pasteSettings, selectAllFrames, removeSelectedFrames, sessionStore, setPages } from '../state/session';
+import { makePair, cancelCrop, editCanvasCrop, setAdjustments, selectRelative, setOriginal, setTool, toggleCompare, undo, redo, zoomStep, zoomTo, zoomToFit, currentFitZoom, copySettings, pasteSettings, selectAllFrames, removeSelectedFrames, sessionStore, setPages } from '../state/session';
+import { useMaskTool,switchBrush } from '../state/maskTools';
 import { turned } from '@shared/geometry';
 import { openDialog, openFilesDialog, openExport, restartHost } from './actions';
 import { settingsStore } from '../state/settings';
@@ -47,7 +49,7 @@ type Action = () => void;
 
 /** The shortcut table. Keys are `[ctrl+][alt+][shift+]<key>` with `key` lower-cased. */
 export function shortcutTable(): Record<string, Action> {
-  const geo = (fn: Parameters<typeof setGeometry>[0]) => () => setGeometry(fn);
+  const geo = (fn: Parameters<typeof editCanvasCrop>[0]) => () => editCanvasCrop(fn);
   return {
     // Ctrl (Cmd on a Mac keyboard) — also menu accelerators in the app.
     'ctrl+o': () => void openDialog(),
@@ -79,6 +81,9 @@ export function shortcutTable(): Record<string, Action> {
     'ctrl+,': () => setPages({ settingsOpen: true }),
     f11: () => void platform().toggleFullscreen(),
     // Capture One's single keys.
+    o: () => { if(sessionStore.getState().tool==='crop'){const s=settingsStore.getState();s.set('cropGuide',GUIDE_NAMES[(GUIDE_NAMES.indexOf(s.cropGuide)+1)%GUIDE_NAMES.length]!);return;} if (sessionStore.getState().tool === 'mask') useMaskTool.setState(s => ({overlay: !s.overlay})); },
+    'shift+o':()=>{if(sessionStore.getState().tool==='crop'){const s=settingsStore.getState();if(asymmetricGuide(s.cropGuide))s.set('guideCorner',(s.guideCorner+1)%4);return;}if(sessionStore.getState().tool==='mask'){const colors=['#ff3c50','#29df87','#58aaff','#ffffff','#151515'];useMaskTool.setState(s=>({color:colors[(colors.indexOf(s.color)+1)%colors.length],overlay:true}));}},
+    '/':()=>{if(sessionStore.getState().tool==='mask')switchBrush(useMaskTool.getState().brushSlot==='A'?'B':'A');},
     v: () => setTool('select'),
     h: () => setTool('hand'),
     c: () => setTool(sessionStore.getState().tool === 'crop' ? 'select' : 'crop'),
@@ -95,7 +100,8 @@ export function shortcutTable(): Record<string, Action> {
       if (s.exportOpen && !s.batchExporting) setPages({ exportOpen: false });
       else if (s.settingsOpen) setPages({ settingsOpen: false });
       else if (s.aboutOpen) setPages({ aboutOpen: false });
-      else if (s.tool === 'crop' || s.tool === 'neutral' || s.pairPlacing) setTool('select');
+      else if (s.tool === 'crop') cancelCrop();
+      else if (s.tool === 'neutral' || s.tool === 'printNeutral' || s.tool === 'mask' || s.tool === 'guide' || s.pairPlacing) setTool('select');
       else setOriginal(false);
     },
   };
@@ -126,6 +132,8 @@ export function installKeys(menuOwns: Set<string> = new Set()): () => void {
     if (e.repeat && c === 'delete') { e.preventDefault(); return; }
     // Text editing shortcuts belong to the focused field, not the photograph.
     if (isEditable(e.target) && ['ctrl+a', 'ctrl+c', 'ctrl+v', 'ctrl+x', 'ctrl+z', 'ctrl+shift+z', 'ctrl+y'].includes(c)) return;
+    if((c==='enter'||c==='escape') && (isEditable(e.target)||e.defaultPrevented||document.querySelector('[role="menu"][data-state="open"]')))return;
+    if(c==='enter' && s.tool==='crop' && !s.exportOpen && !s.settingsOpen){e.preventDefault();setTool('select');return;}
     const a = table[c];
     if (a) {
       e.preventDefault();

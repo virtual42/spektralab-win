@@ -1,167 +1,42 @@
-# SpektraLab
+# SpektraLab Windows 版
 
-**English** · [简体中文](README.zh-CN.md) · [spektralab.app](https://spektralab.app)
+SpektraLab 是一款 Windows x64 便携数字暗房，使用 spektrafilm 光谱模型在显卡上模拟胶片显影和印相。打开一张 RAW，选好胶片，就能给同一张底片换相纸、调滤色，比较不同的印相效果。
 
-A film and print simulator for macOS. Open a RAW, pick a film and a paper,
-and get a physically modelled print — grain, halation, couplers, the enlarger's
-filter pack — in about a second.
+![Windows 编辑器的分屏对比，左侧为原图，右侧为使用 Fujifilm X-Tra 400 胶片模拟的成片](screenshots/windows-editor-split-view.png)
 
-![SpektraLab: Lower Manhattan on Kodak Portra 160, printed on Kodak Vision 2383](screenshots/Screenshot_English.png)
+[English](README.en.md) · [Windows 发行页](https://github.com/virtual42/spektralab-win/releases)
 
-- **Spectral, not a LUT.** Light is traced through 81 wavelengths, the film's
-  dye layers and the paper's, the way a darkroom does it.
-- **Physical units.** Tell it the negative is 120 or 35 mm and the grain,
-  halation and coupler diffusion scale with the frame in micrometres.
-- **Fast.** A C++ Metal engine compiled into the app: a 45 MP reprint in
-  ~0.01 s at preview size, a full-resolution render in under a second.
-- **One colour pipeline.** ProPhoto RGB throughout; each export is gamut-mapped
-  once into the space you ask for, and proofed before it is written.
-- **The film itself.** Film Edge prints the frame on its own strip — rebate,
-  perforations, each stock's edge print and frame numbers, measured on real
-  strips — in 135, half frame, XPan, 645 to 6×9, 6×12 and 6×17. Date Back
-  exposes a date onto the negative.
-- **Half-frame pairs.** Two frames on one piece of film, side by side or one
-  above the other, each with its own exposure, white balance, print and grade.
-- **Scriptable.** `spektralab` (CLI) and an MCP server drive the same session
-  the window does. Off until enabled in Settings.
+## 选择便携包
 
-| RAW decode ⟷ film and paper (⌥\\) | grain at 1:1 |
+| Windows x64 压缩包 | 适用情况 |
 |---|---|
-| ![Before and after](screenshots/natural_halation.png) | ![Grain at 1:1](screenshots/physically_accurate_grain.png) |
+| 标准版 `*-windows-x64-classic-portable.zip` | 下载量较小。在设置里按需下载蒙版模型，也可以从本地离线包导入。 |
+| 完整离线版 `*-windows-x64-classic-offline-portable.zip` | 自带全部六个模型文件，适合断网环境下创建自动蒙版。 |
 
-## Install
+把**整个 ZIP** 解压到可写目录，双击 `spektralab.exe`。两个版本都需要 x64 Microsoft Edge WebView2 Evergreen Runtime，以及支持 Vulkan 的显卡和对应驱动。给离线电脑部署时，请预先准备这两项。[Windows 发布与验证流程](desktop/docs/WINDOWS-RELEASES.md)
 
-**Windows x64:** [beta.3](https://github.com/JamesQiu2005/SpektraLab/releases/tag/spektralab-windows-v1.3.4-beta.3)
-has an installer and a portable ZIP. Windows releases use their own versioned
-tags; the Mac downloads below are separate. See
-[the Windows release process](desktop/docs/WINDOWS-RELEASES.md).
+## 做出第一张照片
 
-Download the DMG from [spektralab.app](https://spektralab.app) or
-[Releases](https://github.com/JamesQiu2005/SpektraLab/releases), open it and
-drag SpektraLab to Applications. It is signed with a Developer ID and
-notarised by Apple, so it opens like any other app.
+想找一张照片试印，可以用阿波罗 8 号宇航员 Bill Anders 于 1968 年拍摄的《地出》。[从 NASA 下载示例照片](https://science.nasa.gov/resource/apollo-8s-iconic-earthrise/)
 
-Apple silicon, macOS 15 or later.
+1. 把一张 RAW 或一个照片文件夹拖入窗口。也支持 TIFF、JPEG 和 PNG。RAW 能否解码取决于机型和压缩方式。
+2. 在左栏的**材料**里选 **Kodak Portra 400** 胶片和 **Kodak Portra Endura** 相纸。调一档曝光，放大到 100% 看颗粒，再换一种相纸比较同一张底片的印相效果。
+3. 打开**导出**，选 JPEG 配方，把输出色彩空间设为 **sRGB**，查看软打样后写入文件。需要 16 位母版时，选 TIFF 配方并指定输出色彩空间。
 
-Releases before 1.3.3 are ad-hoc signed. For one of those, clear the
-quarantine once:
+片边、日期后背和半格拼接可以组成整条胶片。局部蒙版可以自动生成，也可以用画笔手动绘制，用于显影前的曝光调整或印相后的成片调色。图库和观片台支持多选、成片对照和接触印样导出。CLI 和 MCP 自动化需要在设置中手动开启。
 
-```bash
-xattr -d -r com.apple.quarantine /Applications/SpektraLab.app
-```
+## Beta 版的编辑数据
 
-## Select and sync photos
+每个 Beta 请解压到独立目录，保留旧程序及其 `Data/`，这样仍可用旧版打开编辑、导出照片。**迁移承诺从首个 Windows 稳定版生成的数据开始**。Beta 之间以及 Beta 到首个稳定版，支持哪些迁移路径以对应版本的发行说明为准。[Windows 发行说明](https://github.com/virtual42/spektralab-win/releases)
 
-Click a photo to make it the current photo, then Command-click other photos to
-add or remove them without moving the current photo. Command+A (Edit → Select
-All Photos) selects the library and keeps the current photo as the sync source.
-In a newly opened folder it opens the first photo. Command+A inside a text field
-still selects text.
+## 构建与贡献
 
-Under Settings Clipboard, tick the groups to transfer and choose **Sync to N**
-(or Edit → Sync Settings). This reads the current photo's latest edits, preserves
-the clipboard and source photo, and saves the other selected photos immediately.
-They develop with those settings when opened. Crop, Post-Dev adjustments, lens
-correction, Film Edge and Date Back stay with each photo, following the existing
-clipboard rules. As Shot white balance and fitted Scene Placement are resolved
-for each target. Sync has no batch undo; the status reports writes and failures.
-Selection and sync are disabled during batch export.
+Windows 版的维护与发布分支是 `spektralab-win`。桌面程序位于 `desktop/`，使用 React、TypeScript 和 Tauri。C++ 主机、Vulkan 着色器和色彩管线位于 `engine/`。[两种便携包的构建和验证](desktop/docs/WINDOWS-RELEASES.md) · [桌面 CI](.github/workflows/desktop.yml)
 
-## Film Edge, Date Back and half-frame pairs
+适合提交的内容包括源码、测试、构建脚本、依赖锁文件、引擎预烘焙资源和第三方许可。个人原片、编辑侧车、图库、个人会话截图、诊断包和便携用户数据留在本机。相机样片可放在 `samples-local/`，本机验收记录可放在 `work/`。提交前检查暂存文件清单和差异。[Git 忽略规则](.gitignore)
 
-**Film Edge** (left rail) turns the canvas into the film: pick a format and the
-frame is cut to its gate and shown on the strip, with the stock's own edge
-print and a frame number you can set; a strip scan ends at the film's edges.
-The crop becomes the framing in the gate, so it is part of the
-negative. **Date Back** exposes the shooting date (or a date you type) into the
-frame; it needs no film edge. With one, it can print the shooting data beside
-the frame at the same time, and on 120 (645 to 6×9) the date and the data go
-in the film margin, where a medium-format back printed them.
+## 署名与开源许可
 
-**A half-frame pair** is two frames on one frame's worth of 135. With Film Edge
-on *Half*, **Enter Half-Frame Pair** appears under the format (or pick two
-photos and press ⌘J). The canvas shows two holes; an empty one has a **+**.
-Click a hole to pick its frame: Input / Camera, Scene Placement, the Enlarger
-and Post-Dev then act on that frame alone, and *+ Film* moves the film around
-it too. Right-click a hole to replace, turn or crop its frame. In the crop
-mode, drag moves the picture under its hole and scroll or pinch scales it about
-the pointer. A pair is one item in the filmstrip and exports as one picture.
+胶片与印相模型来自 Andrea Volpato 的 spektrafilm。桌面应用与原生引擎源自 Hanze Qiu 的 SpektraLab。[胶片模拟原项目](https://github.com/andreavolpato/spektrafilm) · [macOS 上游项目](https://github.com/JamesQiu2005/SpektraLab)
 
-Drag a thumbnail along the filmstrip to reorder a folder; the order is kept for
-that folder. A file dropped from Finder still opens and edits.
-
-## Build
-
-Xcode 26.6.
-
-```bash
-engine/build.sh bundle                 # engine, kernels, baked resources
-cd modern_UI/Spektrafilm
-xcodebuild -project Spektrafilm.xcodeproj -scheme Spektrafilm \
-           -derivedDataPath build/DerivedData build
-```
-
-Re-run `engine/build.sh bundle` whenever `engine/resources/` changes. If Xcode
-suddenly cannot find `metal`, clean the build folder (⇧⌘K): the Metal
-toolchain's mount path changed under a cached build.
-
-## Test
-
-```bash
-xcodebuild -project Spektrafilm.xcodeproj -scheme SpektrafilmTests \
-           -derivedDataPath build/DerivedData test       # ~550 tests, ~6 min
-```
-
-Camera fixtures come from the upstream `spektrafilm` repository through a
-`tests` symlink (`ln -s ../spektrafilm/tests tests`). Without it 25 cases skip
-and the run still reports 0 failures in ~20 s — trust the duration.
-
-## Layout
-
-| | |
-|---|---|
-| `modern_UI/Spektrafilm/` | the app: SwiftUI, AppKit, Metal |
-| `engine/` | the C++20 render engine, its MSL kernels and C ABI |
-| `engine/resources/` | baked constants, 28 film and paper profiles, print LUTs |
-| `ARCHITECTURE.md` | how it fits together — start here |
-| `AGENTS.md` | conventions and the traps that cost real time |
-
-## Windows development
-
-This branch also contains a C++/Vulkan backend, native LibRaw decoding,
-RGB16 TIFF export and Windows desktop viewers.
-See the [Windows build guide](engine/WINDOWS.md) and
-[feature coverage](engine/WINDOWS_FEATURE_COVERAGE.md) for the tested scope.
-The [Qt Quick frontend](windows_UI/README.md) brings the film/print editor layout
-to Windows; the [minimal Win32 viewer](engine/WINDOWS_DESKTOP.md) is also retained.
-The macOS product described above has additional interface and display features.
-
-## Contributing
-
-Pull requests are welcome. Three rules:
-
-- **Windows and Linux work goes to the `Windows_Linux` branch, never to `main`.**
-  `main` is the macOS product; a Windows- or Linux-related pull request against
-  it will be closed and asked to retarget.
-- **Split your work into reviewable commits.** One commit per change, each with
-  a message that says what it does and why. A single commit that dumps a whole
-  feature, a rename and a reformat together cannot be reviewed and will not be
-  merged.
-- **Respect the open-source community.** Keep the licences and credits intact
-  (see below), credit the work you build on, and be civil in issues and reviews.
-
-## Credits and licence
-
-The film process model, its 28 measured color profiles and the print LUTs are
-[spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea Volpato;
-4 new measured B&W profiles are by Hanze Qiu;
-SpektraLab is a native C++/Metal port of that engine and the application built
-around it.
-
-| | |
-|---|---|
-| app and engine | GPL-3.0-or-later |
-| film and paper profiles, print LUTs | CC BY-SA 4.0 |
-| metal-cpp | Apache-2.0 |
-
-All texts ship inside the app, under **SpektraLab → About SpektraLab**.
+应用和原生引擎采用 **GPL-3.0-or-later**。Andrea Volpato 的 spektrafilm 配置及由其派生的印相 LUT 采用 **CC BY-SA 4.0**。SpektraLab 增加了印相高光标定与产品自有材料。用这些材料处理的成片仍归创作者。第三方库、字体、模型权重和平台运行库分别适用各自条款。[软件许可证](COPYING) · [配置与 LUT 许可证](license/SPEKTRAFILM_LICENSE.txt) · [上游版本核对与组件来源](THIRD-PARTY.md)

@@ -1,0 +1,6 @@
+if(SPEKTRALAB_PREFIX_MAP_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    if(NOT SPEKTRALAB_PREFIX_MAP_DEST)
+        set(SPEKTRALAB_PREFIX_MAP_DEST "/src/codecs")
+    endif()
+    add_compile_options("-ffile-prefix-map=${SPEKTRALAB_PREFIX_MAP_DIR}=${SPEKTRALAB_PREFIX_MAP_DEST}")
+endif()

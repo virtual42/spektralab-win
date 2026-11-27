@@ -4,11 +4,13 @@
 import type { RenderReply, RgbaImage } from '../host/client';
 import { imageData, preview8 } from '../canvas/colorSpace';
 
+// The snapshot key identifies the displayed pixels, including their quality.
+export type DisplayPrint = RenderReply & { snapshotKey?: string; fromCache?: true; displayLongEdge?: number };
 export const frameImages: {
   /** Display-tagged rgba8/rgba16; render_view already applied the grade and geometry. */
-  print: RenderReply | null;
+  print: DisplayPrint | null;
   /** Current decoded source, display-tagged; embedded preview only while loading. */
-  original: RgbaImage | null;
+  original: (RgbaImage & { displayCacheKey?: string }) | null;
 } = { print: null, original: null };
 
 export const THUMB_EDGE = 320;

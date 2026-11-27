@@ -5,7 +5,7 @@ import { FileService, NativeHost, absolute, here } from './io';
 import { setFiles } from './platform';
 import { setHost } from './host';
 import type { ToolArgs } from './tools';
-import { Refused, document, fields, merge, validate } from './schema';
+import { Refused, document, fields, merge, validate, validateCurveSplits } from './schema';
 import { StockCatalog } from '../src/shared/stocks';
 import { newSidecar, decodeSidecar, encodeSidecar, type Sidecar } from '../src/shared/sidecar';
 import { normalizeStockPair, featureGate, fullDelta, filmFrameNamed, type FeatureGate } from '../src/shared/params';
@@ -29,7 +29,7 @@ export class Workspace {
   async status(){return this.files.call<Record<string,unknown>>('status')}
   async start(){
     if(!this.catalog){const file=process.env.SPEKTRALAB_AGENT_CATALOG??join(here,'StockCatalog.json');this.catalog=new StockCatalog(JSON.parse(await readFile(file,'utf8')).stocks)}
-    if(!this.engine){this.engine=new NativeHost();setHost(this.engine);this.hello=await this.engine.result<HelloResult>('hello');this.gate=featureGate(this.hello.capabilities?.backend?.unsupported_features,this.rendering.diBlueCompensation,this.hello.view_options?.includes('no_film'))}
+    if(!this.engine){this.engine=await NativeHost.open(this.files);setHost(this.engine);this.hello=await this.engine.result<HelloResult>('hello');this.gate=featureGate(this.hello.capabilities?.backend?.unsupported_features,this.rendering.diBlueCompensation,this.hello.view_options?.includes('no_film'))}
   }
   async load(path:string){
     await this.start();path=absolute(path);
@@ -67,6 +67,7 @@ export class Workspace {
   async edit(patch:unknown){
     const leaves=validate(patch,this.catalog!);const has=(prefix:string)=>leaves.some(k=>k===prefix||k.startsWith(prefix+'.'));
     const want=merge(document(this.sidecar),patch),p=want.params;
+    validateCurveSplits(want);
     if(this.catalog!.isPositive(p.filmStock)&&(has('params.printStock')||(has('params.scanFilm')&&!p.scanFilm)))throw new Refused('Slide films are scanned and take no paper.');
     if(has('params.printStock')&&!this.catalog!.canPrint(p.filmStock,p.printStock))throw new Refused('Film and paper emulsion types must match.');
     for(const[active,supported,label]of [[p.filmEdge.active,this.gate.overscan,'Film Edge'],[p.dateBack.active,this.gate.dateImprint,'Date Back'],[p.digitalIntermediate,this.gate.digitalIntermediate,'Digital Intermediate']] as const)
@@ -96,6 +97,7 @@ export class Workspace {
   async call(name:string,args:ToolArgs):Promise<Result>{
     await this.files.call('begin');
     try{
+      if(name==='library_operation')return{body:await this.files.call('library',args.request)};
       this.rendering=renderPreferences(await this.files.call('rendering'));
       await this.start();
       this.gate=featureGate(this.hello.capabilities?.backend?.unsupported_features,this.rendering.diBlueCompensation,this.hello.view_options?.includes('no_film'));

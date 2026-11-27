@@ -33,6 +33,15 @@ const mac = {
 };
 
 describe('sidecar', () => {
+  it('preserves future grade keys while updating new controls and nested curves', () => {
+    const raw = { adjustments: { futureColour: { value: 7 }, hsl: { red: { hue: 20, futureWeight: 3 } },
+      curves: { parametric: { rgb: { shadows: 45, futureShape: 8 } } } } };
+    const decoded = decodeSidecar(raw); decoded.adjustments.hsl.red.hue = 0;
+    const saved = encodeSidecar(decoded);
+    expect(saved).toMatchObject({ adjustments: { futureColour: { value: 7 }, hsl: { red: { hue: 0, futureWeight: 3 } },
+      curves: { parametric: { rgb: { shadows: 45, futureShape: 8 } } } } });
+    expect(decodeSidecar(saved).adjustments).toEqual(decoded.adjustments);
+  });
   it('round-trips a per-photo camera reference and discards invalid or removed references', () => {
     const reference = { ev: 1.25, decodeKey: 'camera-preview-v1' };
     const s = decodeSidecar({ ...mac, cameraExposureReference: reference });

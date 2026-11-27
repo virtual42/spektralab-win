@@ -1,8 +1,10 @@
 // User-facing edit schema, pinned Mac AgentSchema.swift (f1440bd1).
 // Values outside the UI ranges are refused, never silently clamped.
+import { validateMaskDocument } from '../src/shared/localMasks';
 import { newSidecar, type Sidecar } from '../src/shared/sidecar';
-import { EFFECT_RANGES, EXPOSURE_METHODS, FILM_FRAMES, FILM_EDGE_FORMATS } from '../src/shared/params';
+import { LEAK_KINDS, DIFFUSION_RANGES, DIFFUSION_FAMILIES, EFFECT_RANGES, EXPOSURE_METHODS, FILM_FRAMES, FILM_EDGE_FORMATS } from '../src/shared/params';
 import { WB_MODES } from '../src/shared/whiteBalance';
+import { CURVE_CHANNELS, HSL_BANDS, MIXER_CHANNELS, PARAMETRIC_DEFAULT, PARAMETRIC_SPLITS } from '../src/shared/adjustments';
 import type { StockCatalog } from '../src/shared/stocks';
 export class Refused extends Error { readonly refused = true; }
 export type Document = Pick<Sidecar, 'params'|'adjustments'|'geometry'|'decode'>;
@@ -14,9 +16,12 @@ export function fields(catalog: StockCatalog): Field[] {
   const numbers=(prefix:string,entries:Record<string,readonly number[]>)=>Object.entries(entries).forEach(([key,r])=>add(`${prefix}.${key}`,'number',r));
   const bools=(prefix:string,keys:string)=>keys.split(' ').forEach(k=>add(`${prefix}.${k}`,'boolean'));
   add('params.filmStock','string',undefined,catalog.films.map(s=>s.id));add('params.printStock','string',undefined,catalog.papers.map(s=>s.id));
-  numbers('params',{exposureCompensationEV:[-4,4],sideLengthMM:[1,500],printBrightnessStops:[-3,3],yFilterShift:[-1,1],mFilterShift:[-1,1],preflashExposure:[0,.03]});
+  numbers('params',{exposureCompensationEV:[-4,4],sideLengthMM:[1,500],printBrightnessStops:[-3,3],yFilterShift:[-1,1],mFilterShift:[-1,1],preflashExposure:[0,.2]});
   bools('params','autoExposure grainActive halationActive glareActive scanFilm digitalIntermediate extendedDynamicRange printEffects');
   add('params.autoExposureMethod','string',undefined,EXPOSURE_METHODS);add('params.filmFrame','string',undefined,[...FILM_FRAMES.map(f=>f.id),'Custom']);add('params.filmSide','string',undefined,['short','long']);
+  add('params.leak.kind','string',undefined,LEAK_KINDS);numbers('params.leak',{amount:[0,4],edge:[0,4],rate:[0,1],front:[-1,1]});add('params.leak.seed','integer',[0,2147483647]);
+  add('params.filmEdge.perforation','string',undefined,['none','ks65']);add('params.dateBack.dataPlacement','string',undefined,['gap','perfs']);
+  numbers('params.diffusionFilter',DIFFUSION_RANGES);bools('params.diffusionFilter','active');add('params.diffusionFilter.family','string',undefined,DIFFUSION_FAMILIES);
   numbers('params.effects',EFFECT_RANGES);bools('params.effects','grainLayered antihalationRemoved couplersActive');
   bools('params.filmEdge','active');add('params.filmEdge.format','string',undefined,FILM_EDGE_FORMATS);
   for(const [key,values] of Object.entries({view:['strip','carrier'],gate:['auto','square','rounded','eared','shouldered','kicked'],holes:['white','black']}))add(`params.filmEdge.${key}`,'string',undefined,values);
@@ -25,12 +30,21 @@ export function fields(catalog: StockCatalog): Field[] {
   bools('params.dateBack','active withData');
   for(const [key,values] of Object.entries({face:['lcd','dots','data'],order:['us','japan'],placement:['frame','rebate'],corner:['tl','tr','bl','br']}))add(`params.dateBack.${key}`,'string',undefined,values);
   numbers('params.dateBack',{insetXMM:[0,30],insetYMM:[0,30],size:[.4,3],brightnessEV:[-2,8]});
+  add('params.sceneMasks','masks');add('adjustments.masks','masks');
+  add('adjustments.watermarks','watermarks');
   bools('adjustments','enabled');numbers('adjustments',{temperature:[-100,100],tint:[-100,100],exposure:[-3,3],contrast:[-50,50],brightness:[-50,50],saturation:[-100,100],highlights:[-100,100],shadows:[-100,100],blackPoint:[0,50],whitePoint:[0,50]});
   numbers('adjustments.vignette',{amount:[-100,100],midpoint:[0,100]});
+  numbers('adjustments',{vibrance:[-100,100]});
+  for(const c of HSL_BANDS)numbers(`adjustments.hsl.${c}`,{hue:[-100,100],saturation:[-100,100],luminance:[-100,100]});
+  for(const c of MIXER_CHANNELS)numbers(`adjustments.channelMixer.${c}`,{red:[-100,100],green:[-100,100],blue:[-100,100]});
+  for(const c of CURVE_CHANNELS)numbers(`adjustments.curves.parametric.${c}`,{shadows:[-100,100],darks:[-100,100],lights:[-100,100],highlights:[-100,100],shadowSplit:[.05,.85],midtoneSplit:[.1,.9],highlightSplit:[.15,.95]});
+  for(const c of CURVE_CHANNELS)add(`params.sceneCurve.${c}.points`,'points');
+  for(const c of CURVE_CHANNELS)numbers(`params.sceneCurve.parametric.${c}`,{shadows:[-100,100],darks:[-100,100],lights:[-100,100],highlights:[-100,100],shadowSplit:[.05,.85],midtoneSplit:[.1,.9],highlightSplit:[.15,.95]});
   for(const c of ['rgb','luma','red','green','blue'])add(`adjustments.curves.${c}.points`,'points');
   for(const z of ['master','shadows','midtones','highlights'])numbers(`adjustments.colorBalance.${z}`,{hue:[0,360],saturation:[0,1],luminance:[-1,1]});
-  numbers('geometry.crop',{x:[0,1],y:[0,1],width:[0,1],height:[0,1]});numbers('geometry',{angle:[-45,45]});add('geometry.quarterTurns','integer',[0,3]);bools('geometry','flipH flipV');
+  numbers('geometry.crop',{x:[0,1],y:[0,1],width:[0,1],height:[0,1]});numbers('geometry',{angle:[-45,45],vertical:[-30,30],horizontal:[-30,30]});add('geometry.quarterTurns','integer',[0,3]);bools('geometry','flipH flipV');
   add('geometry.aspect','string',undefined,['free','original','originalPortrait','square','r3x2','r2x3','r4x3','r3x4','r16x9','r9x16','r5x4','r4x5','r7x5','r5x7']);
+  numbers('geometry.printCrop.crop',{x:[0,1],y:[0,1],width:[.0001,1],height:[.0001,1]});numbers('geometry.printCrop',{angle:[-45,45],vertical:[-30,30],horizontal:[-30,30]});add('geometry.printCrop.quarterTurns','integer',[0,3]);bools('geometry.printCrop','flipH flipV');
   add('decode.whiteBalance','string',undefined,WB_MODES);numbers('decode',{temperature:[2000,12000],tint:[-150,150]});bools('decode','lensCorrection');
   function walk(v:unknown,path:string) {
     if (out.has(path))return;
@@ -49,7 +63,11 @@ export function validate(patch:unknown,catalog:StockCatalog):string[] {
   function walk(v:unknown,path:string) {
     const f=map.get(path);if(!f){if(!branches.has(path)||!object(v))throw new Refused(`${path} is not an editable field or object.`);for(const[k,x]of Object.entries(v))walk(x,`${path}.${k}`);return;}
     if(f.readOnly)throw new Refused(`${path} is read-only: ${f.readOnly}`);
-    if(f.type==='points'){
+    if(f.type==='masks'){
+      if(!validateMaskDocument(v))throw new Refused(`${path} needs up to 8 valid complete mask layers.`);
+    }else if(f.type==='watermarks'){
+      if(!Array.isArray(v)||v.length>16||v.some(m=>!object(m)||typeof m.id!=='string'||!m.id||typeof m.path!=='string'||!m.path||typeof m.name!=='string'||typeof m.enabled!=='boolean'||!['base','post'].includes(String(m.stage))||Object.entries({x:[-1,2],y:[-1,2],scale:[.001,4],rotation:[-360,360],opacity:[0,1]}).some(([k,r])=>typeof m[k]!=='number'||!Number.isFinite(m[k])||(m[k] as number)<r[0]!||(m[k] as number)>r[1]!))||new Set(v.map(m=>(m as {id:string}).id)).size!==v.length)throw new Refused(`${path} needs up to 16 complete watermark layers with unique IDs and valid coordinates.`);
+    }else if(f.type==='points'){
       if(!Array.isArray(v)||v.length<2||v.length>256||v.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>typeof x!=='number'||!Number.isFinite(x)||x<0||x>1))||v[0][0]!==0||v.at(-1)[0]!==1||v.some((p,i)=>i>0&&p[0]<=v[i-1][0]))throw new Refused(`${path} needs 2–256 ascending [x,y] points within 0..1, starting 0 ending 1.`);
     }else if(f.type==='number'||f.type==='integer'){
       if(typeof v!=='number'||!Number.isFinite(v)||(f.type==='integer'&&!Number.isInteger(v))||v<f.min!||v>f.max!)throw new Refused(`${path} must be ${f.type} in ${f.min}..${f.max}.`);
@@ -63,4 +81,15 @@ export function merge<T>(original:T,patch:unknown):T {
   const out=structuredClone(original) as Record<string,unknown>;
   for(const[k,v]of Object.entries(patch)) { if(k==='__proto__'||k==='prototype'||k==='constructor')throw new Refused('Invalid object key');out[k]=v&&typeof v==='object'&&!Array.isArray(v)?merge(out[k]??{},v):structuredClone(v); }
   return out as T;
+}
+
+/** Validate dependent split limits against the complete resulting edit, before
+ * replacing the live document. A partial patch cannot establish these limits. */
+export function validateCurveSplits(doc: Document): void {
+  for(const [path, curves] of [['adjustments.curves', doc.adjustments.curves], ['params.sceneCurve', doc.params.sceneCurve]] as const) for(const channel of CURVE_CHANNELS){
+    const p=curves.parametric?.[channel]??PARAMETRIC_DEFAULT;
+    const s=[0,...PARAMETRIC_SPLITS.map(k=>p[k]),1];
+    if(s.some((v,i)=>!Number.isFinite(v)||(i>0&&v-s[i-1]!<.05-1e-9)))
+      throw new Refused(`${path}.parametric.${channel} splits need a 0.05 gap.`);
+  }
 }

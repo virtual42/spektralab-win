@@ -1,3 +1,4 @@
+import { tf } from '../i18n';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useState } from 'react';
 import { useStore } from 'zustand';
@@ -19,10 +20,7 @@ function ImportOptions({ request }: { request: FolderImportRequest }) {
             <Checkbox on={rawOnly} onChange={setRawOnly} label={tz('Import RAW files only', '只导入 RAW 文件')} />
             {tz('Import RAW files only', '只导入 RAW 文件')}
           </label>
-          <p id="folder-import-description" className="caption">{tz(
-            `Found ${request.total} photographs, including ${request.rawCount} RAW files. This choice is remembered for the next folder.`,
-            `找到 ${request.total} 张照片，其中 ${request.rawCount} 张 RAW。下次导入会沿用本次选择。`,
-          )}</p>
+          <p id="folder-import-description" className="caption">{tf("Found {{n0}} photographs, including {{n1}} RAW files. This choice is remembered for the next folder.", "找到 {{n0}} 张照片，其中 {{n1}} 张 RAW。下次导入会沿用本次选择。", { n0: request.total, n1: request.rawCount })}</p>
           <p className="caption">{tz('Files selected with Open Images are always kept, including JPEGs.', '通过“打开图片”明确选择的文件仍会导入，包括 JPEG。')}</p>
           </div>
         <div className="dialog-actions">

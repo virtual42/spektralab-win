@@ -89,7 +89,8 @@ def write_png(path, w, h):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
     data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-    open(path, "wb").write(data)
+    with open(path, "wb") as stream:
+        stream.write(data)
 
 
 def write_tiff16(path, w, h):
@@ -131,7 +132,7 @@ def tiff_info(path):
     return tags
 
 
-def write_dng_without_preview(path, w=128, h=96):
+def write_dng_without_preview(path, w=128, h=96, *, extra_tags=None, cfa_samples=None):
     """Small valid uncompressed Bayer DNG; only the raw IFD, no preview IFD."""
     tags = {}
     def tag(number, kind, count, value):
@@ -151,6 +152,7 @@ def write_dng_without_preview(path, w=128, h=96):
     tag(50721, 10, 9, b"".join(struct.pack("<ii", 1 if i % 4 == 0 else 0, 1) for i in range(9)))
     tag(50728, 5, 3, struct.pack("<IIIIII", 1, 1, 1, 1, 1, 1))
     short(50778, 21)
+    tags.update(extra_tags or {})
     extra_at = 8 + 2 + 12 * len(tags) + 4
     extra = b""; entries = []
     for number, (kind, count, value) in sorted(tags.items()):
@@ -162,7 +164,8 @@ def write_dng_without_preview(path, w=128, h=96):
         entries.append((number, struct.pack("<HHI", number, kind, count) + field))
     pixels_at = extra_at + len(extra)
     entries = [struct.pack("<HHII", 273, 4, 1, pixels_at) if number == 273 else entry for number, entry in entries]
-    pixels = b"".join(struct.pack("<H", 8000 + 32 * x + 16 * y) for y in range(h) for x in range(w))
+    pixels = cfa_samples if cfa_samples is not None else b"".join(struct.pack("<H", 8000 + 32 * x + 16 * y) for y in range(h) for x in range(w))
+    assert len(pixels) == w * h * 2
     with open(path, "wb") as f:
         f.write(b"II*\0" + struct.pack("<IH", 8, len(tags)) + b"".join(entries) + struct.pack("<I", 0) + extra + pixels)
 

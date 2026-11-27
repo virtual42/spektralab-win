@@ -14,7 +14,7 @@ static WRITES: Mutex<()> = Mutex::new(());
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 pub fn is_pair(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("spektrapair"))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("spektrapair") || e.eq_ignore_ascii_case("spektradouble"))
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -45,11 +45,13 @@ fn bounded(v: &Value, key: &str, lo: f64, hi: f64) -> Result<(), String> {
 }
 
 fn validate(value: &Value) -> Result<&str, String> {
-    if !value.is_object() || value.get("schemaVersion").is_some_and(|n| n.as_u64() != Some(1)) {
+    if !value.is_object() || value.get("schemaVersion").is_some_and(|n| n.as_u64() != Some(if value["kind"]=="doubleExposure" {2}else{1})) {
         return Err("Unsupported half-frame document version".into());
     }
     let folder = value.get("folder").and_then(Value::as_str).ok_or("Pair folder is missing")?;
     if !Path::new(folder).is_absolute() { return Err("Pair folder must be absolute".into()); }
+    if value["kind"]=="doubleExposure" { bounded(value,"mix",0.,1.)?;bounded(value,"aspect",0.1,10.)?; }
+    else if value.get("kind").is_some() { return Err("Unknown piece kind".into()); }
     bounded(value, "spacingMM", 0.5, 2.0)?;
     for key in ["onStrip", "turned"] {
         if value.get(key).is_some_and(|v| !v.is_boolean()) { return Err(format!("Pair {key} must be boolean")); }
@@ -130,7 +132,8 @@ impl PairStore {
         if !folder.is_absolute() || !same_path(folder,Path::new(declared)) { return Err("Pair folder does not match its document".into()); }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
         let id = SERIAL.fetch_add(1,Ordering::Relaxed);
-        let path = self.dir.join(format!("Pair-{stamp}-{}-{id}.spektrapair",std::process::id()));
+        let (prefix,ext)=if value["kind"]=="doubleExposure" {("Double","spektradouble")}else{("Pair","spektrapair")};
+        let path = self.dir.join(format!("{prefix}-{stamp}-{}-{id}.{ext}",std::process::id()));
         if path.exists() { return Err("Pair document already exists".into()); }
         self.save(&path,value)?;
         entry(&path).ok_or_else(|| "Cannot inspect saved half-frame document".into())

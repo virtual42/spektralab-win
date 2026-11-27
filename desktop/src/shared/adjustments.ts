@@ -1,3 +1,4 @@
+import { disabledGroups, type AdjustmentGroup } from './gradeGroupIds';
 // adjustments.ts — Layer 2: the scan-side grade (white balance on the scan,
 // exposure, curves, colour balance, vignette). A port of
 // `Model/Adjustments.swift`, `Model/CurveMath.swift` and the `layer2` kernel
@@ -9,9 +10,15 @@
 // Order is fixed:
 //
 //   white balance → exposure/contrast/brightness → highlights/shadows
-//   → black/white point → saturation → colour balance → curves → vignette
+//   → black/white point → saturation → vibrance → HSL → channel mixer
+//   → colour balance → curves (parametric then point) → vignette
+// New colour/curve rules follow Mac 2.4.1 (f61769b), Adjustments.swift,
+// CurveMath.swift and Layer2Kernel.swift. The Windows working space stays put.
 
-import { clamp } from './params.ts';
+import { gradeActive, readPhotoGrade, type PhotoGrade } from './photoGrade';
+import { decodeMasks, maskActs, type LocalMask } from './localMasks';
+import { decodeWatermarks, type Watermark } from './watermarks';
+import { clamp } from './math';
 
 export interface ColorZone {
   hue: number;
@@ -34,9 +41,35 @@ export interface Curve {
 }
 export type CurveChannel = 'rgb' | 'luma' | 'red' | 'green' | 'blue';
 export const CURVE_CHANNELS: CurveChannel[] = ['rgb', 'luma', 'red', 'green', 'blue'];
-export type CurveSet = Record<CurveChannel, Curve>;
+export const PARAMETRIC_REGIONS = ['shadows', 'darks', 'lights', 'highlights'] as const;
+export const PARAMETRIC_SPLITS = ['shadowSplit', 'midtoneSplit', 'highlightSplit'] as const;
+export interface ParametricCurve {
+  shadows: number; darks: number; lights: number; highlights: number;
+  shadowSplit: number; midtoneSplit: number; highlightSplit: number;
+}
+export type ParametricSet = Record<CurveChannel, ParametricCurve>;
+export const PARAMETRIC_DEFAULT: ParametricCurve = {
+  shadows: 0, darks: 0, lights: 0, highlights: 0,
+  shadowSplit: 0.25, midtoneSplit: 0.5, highlightSplit: 0.75,
+};
+export const PARAMETRIC_IDENTITY = Object.fromEntries(CURVE_CHANNELS.map(k => [k, { ...PARAMETRIC_DEFAULT }])) as ParametricSet;
+export type CurveSet = Record<CurveChannel, Curve> & { parametric?: ParametricSet };
+export const HSL_BANDS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'] as const;
+export type HSLBand = (typeof HSL_BANDS)[number];
+export type HSLSet = Record<HSLBand, ColorZone>;
+export const MIXER_CHANNELS = ['red', 'green', 'blue'] as const;
+export type MixerChannel = (typeof MIXER_CHANNELS)[number];
+export type ChannelMixer = Record<MixerChannel, Record<MixerChannel, number>>;
+export const HSL_DEFAULT = Object.fromEntries(HSL_BANDS.map(k => [k, { hue: 0, saturation: 0, luminance: 0 }])) as HSLSet;
+export const MIXER_DEFAULT: ChannelMixer = {
+  red: { red: 0, green: 0, blue: 0 }, green: { red: 0, green: 0, blue: 0 }, blue: { red: 0, green: 0, blue: 0 },
+};
 
 export interface Adjustments {
+  disabledGroups?: AdjustmentGroup[];
+  grade?:PhotoGrade;
+  masks: LocalMask[];
+  watermarks: Watermark[];
   enabled: boolean;
   temperature: number;
   tint: number;
@@ -44,6 +77,9 @@ export interface Adjustments {
   contrast: number;
   brightness: number;
   saturation: number;
+  vibrance: number;
+  hsl: HSLSet;
+  channelMixer: ChannelMixer;
   highlights: number;
   shadows: number;
   blackPoint: number;
@@ -66,8 +102,11 @@ export const CURVES_IDENTITY: CurveSet = {
   red: CURVE_IDENTITY,
   green: CURVE_IDENTITY,
   blue: CURVE_IDENTITY,
+  parametric: PARAMETRIC_IDENTITY,
 };
 export const ADJUSTMENTS_DEFAULT: Adjustments = {
+  masks: [],
+  watermarks: [],
   enabled: true,
   temperature: 0,
   tint: 0,
@@ -75,6 +114,9 @@ export const ADJUSTMENTS_DEFAULT: Adjustments = {
   contrast: 0,
   brightness: 0,
   saturation: 0,
+  vibrance: 0,
+  hsl: HSL_DEFAULT,
+  channelMixer: MIXER_DEFAULT,
   highlights: 0,
   shadows: 0,
   blackPoint: 0,
@@ -86,17 +128,23 @@ export const ADJUSTMENTS_DEFAULT: Adjustments = {
 
 export const curveIsIdentity = (c: Curve) =>
   c.points.length === 2 && c.points[0]![0] === 0 && c.points[0]![1] === 0 && c.points[1]![0] === 1 && c.points[1]![1] === 1;
-export const curvesIdentity = (s: CurveSet) => CURVE_CHANNELS.every((k) => curveIsIdentity(s[k]));
+export const parametricIsNeutral = (p: ParametricCurve) => PARAMETRIC_REGIONS.every(k => p[k] === 0);
+export const curvesIdentity = (s: CurveSet) => CURVE_CHANNELS.every((k) => curveIsIdentity(s[k]) && parametricIsNeutral(s.parametric?.[k] ?? PARAMETRIC_DEFAULT));
+export const hslIsNeutral = (s: HSLSet) => HSL_BANDS.every(k => s[k].hue === 0 && s[k].saturation === 0 && s[k].luminance === 0);
+export const mixerIsNeutral = (s: ChannelMixer) => MIXER_CHANNELS.every(k => MIXER_CHANNELS.every(c => s[k][c] === 0));
 export const zoneNeutral = (z: ColorZone) => z.saturation === 0 && z.luminance === 0;
 
 export function isNeutral(a: Adjustments): boolean {
   return (
+    !gradeActive(a.grade) && !(a.masks ?? []).some(maskActs) &&
+    !a.watermarks.some(m => m.enabled && m.opacity > 0) &&
     a.temperature === 0 &&
     a.tint === 0 &&
     a.exposure === 0 &&
     a.contrast === 0 &&
     a.brightness === 0 &&
     a.saturation === 0 &&
+    a.vibrance === 0 && hslIsNeutral(a.hsl) && mixerIsNeutral(a.channelMixer) &&
     a.highlights === 0 &&
     a.shadows === 0 &&
     a.blackPoint === 0 &&
@@ -155,11 +203,39 @@ export function evaluateCurve(c: Curve, x: number): number {
 
 export const CURVE_TABLE_SIZE = 256;
 
+/** Mac's four-region curve: fixed ends, monotone control points, 5% split gap. */
+export function parametricCurve(p: ParametricCurve): Curve {
+  if (parametricIsNeutral(p)) return CURVE_IDENTITY;
+  const s = [0, p.shadowSplit, p.midtoneSplit, p.highlightSplit, 1];
+  const offsets = PARAMETRIC_REGIONS.map((k, i) => p[k] / 100 * (s[i + 1]! - s[i]!) / 2);
+  const points: CurvePoint[] = [[0, 0]];
+  for (let i = 0; i < 4; i++) {
+    const mid = (s[i]! + s[i + 1]!) / 2;
+    points.push([mid, mid + offsets[i]!]);
+    if (i < 3) points.push([s[i + 1]!, s[i + 1]! + (offsets[i]! + offsets[i + 1]!) / 2]);
+  }
+  points.push([1, 1]);
+  let floor = 0;
+  return { points: points.map(([x, y]) => [x, floor = Math.max(floor, clamp(y, 0, 1))]) };
+}
+
+export function setParametricSplit(p: ParametricCurve, key: (typeof PARAMETRIC_SPLITS)[number], value: number): ParametricCurve {
+  const i = PARAMETRIC_SPLITS.indexOf(key);
+  const lo = i === 0 ? 0.05 : p[PARAMETRIC_SPLITS[i - 1]!] + 0.05;
+  const hi = i === 2 ? 0.95 : p[PARAMETRIC_SPLITS[i + 1]!] - 0.05;
+  return { ...p, [key]: clamp(value, lo, hi) };
+}
+
 /** Five rows of 256: rgb, luma, red, green, blue (the shader's layout). */
-export function curveTables(s: CurveSet): Float32Array {
-  const out = new Float32Array(CURVE_TABLE_SIZE * 5);
+export function curveTables(s: CurveSet, size = CURVE_TABLE_SIZE): Float32Array {
+  const out = new Float32Array(size * 5);
   CURVE_CHANNELS.forEach((ch, row) => {
-    for (let i = 0; i < CURVE_TABLE_SIZE; i++) out[row * CURVE_TABLE_SIZE + i] = evaluateCurve(s[ch], i / (CURVE_TABLE_SIZE - 1));
+    const p = s.parametric?.[ch] ?? PARAMETRIC_DEFAULT;
+    const pc = parametricIsNeutral(p) ? null : parametricCurve(p);
+    for (let i = 0; i < size; i++) {
+      const x = i / (size - 1);
+      out[row * size + i] = evaluateCurve(s[ch], pc ? evaluateCurve(pc, x) : x);
+    }
   });
   return out;
 }
@@ -201,6 +277,13 @@ export const PROPHOTO_MID_GREY = 0.3857;
 export const SRGB_MID_GREY = 0.4614;
 
 export interface Layer2Uniforms {
+  vibrance: number;
+  hslActive: boolean;
+  hslHue: number[];
+  hslSat: number[];
+  hslLum: number[];
+  mixerActive: boolean;
+  mixer: number[];
   wbGain: [number, number, number];
   exposureGain: number;
   contrast: number;
@@ -210,6 +293,7 @@ export interface Layer2Uniforms {
   shadows: number;
   blackPoint: number;
   whitePoint: number;
+  cbSpread:number; cbBalance:number;
   cbMaster: [number, number, number];
   cbShadows: [number, number, number];
   cbMidtones: [number, number, number];
@@ -223,9 +307,9 @@ export interface Layer2Uniforms {
 }
 
 function zoneOffset(z: ColorZone): [number, number, number] {
-  const h = (z.hue * Math.PI) / 180;
-  const s = z.saturation * 0.25;
-  return [Math.cos(h) * s, Math.cos(h - (2 * Math.PI) / 3) * s, Math.cos(h + (2 * Math.PI) / 3) * s];
+  const channel=(n:number)=>clamp(Math.abs(((z.hue/60+n)%6+6)%6-3)-1,0,1);
+  const r=channel(0),g=channel(4),b=channel(2),l=luma(r,g,b),s=.24*z.saturation;
+  return [(r-l)*s,(g-l)*s,(b-l)*s];
 }
 
 /**
@@ -238,6 +322,13 @@ export function layer2Uniforms(a: Adjustments, midGrey = SRGB_MID_GREY): Layer2U
   const g = a.tint / 100;
   const cb = a.colorBalance;
   return {
+    vibrance: a.vibrance / 100,
+    hslActive: !hslIsNeutral(a.hsl),
+    hslHue: HSL_BANDS.map(k => a.hsl[k].hue * Math.PI / 600),
+    hslSat: HSL_BANDS.map(k => a.hsl[k].saturation / 100),
+    hslLum: HSL_BANDS.map(k => a.hsl[k].luminance / 100),
+    mixerActive: !mixerIsNeutral(a.channelMixer),
+    mixer: MIXER_CHANNELS.flatMap((row, i) => MIXER_CHANNELS.map((col, j) => a.channelMixer[row][col] / 100 + (i === j ? 1 : 0))),
     wbGain: [1 + 0.18 * t, 1 - 0.12 * g, 1 - 0.18 * t],
     exposureGain: Math.pow(2, a.exposure),
     contrast: a.contrast / 100,
@@ -247,11 +338,12 @@ export function layer2Uniforms(a: Adjustments, midGrey = SRGB_MID_GREY): Layer2U
     shadows: a.shadows / 100,
     blackPoint: a.blackPoint / 100,
     whitePoint: a.whitePoint / 100,
+    cbSpread:.19+.51*clamp((a.grade?.blend??50)/100,0,1),cbBalance:.38*(a.grade?.balance??0)/100,
     cbMaster: zoneOffset(cb.master),
     cbShadows: zoneOffset(cb.shadows),
     cbMidtones: zoneOffset(cb.midtones),
     cbHighlights: zoneOffset(cb.highlights),
-    cbLum: [cb.master.luminance * 0.25, cb.shadows.luminance * 0.25, cb.midtones.luminance * 0.25, cb.highlights.luminance * 0.25],
+    cbLum: [cb.master.luminance * 0.35, cb.shadows.luminance * 0.35, cb.midtones.luminance * 0.35, cb.highlights.luminance * 0.35],
     vignetteAmount: a.vignette.amount / 100,
     vignetteMidpoint: a.vignette.midpoint / 100,
     midGrey,
@@ -313,21 +405,51 @@ export function layer2Tone(c: [number, number, number], u: Layer2Uniforms): [num
       b += k * b;
     }
   }
-  const span = Math.max(1 - u.blackPoint - u.whitePoint, 0.05);
-  r = (r - u.blackPoint) / span;
-  g = (g - u.blackPoint) / span;
-  b = (b - u.blackPoint) / span;
+  function endpoints(v:number){
+    const lifted=v+u.blackPoint*.4*(1-clamp(v,0,1))**2;
+    return lifted+u.whitePoint*.4*clamp(lifted,0,1)**2;
+  }
+  r=endpoints(r);g=endpoints(g);b=endpoints(b);
+
   l = luma(r, g, b);
   r = l + (r - l) * u.saturation;
   g = l + (g - l) * u.saturation;
   b = l + (b - l) * u.saturation;
-  const ls = sat(tonePosition(l, u.midGrey));
-  const wS = (1 - ls) * (1 - ls);
-  const wH = ls * ls;
-  const wM = Math.max(1 - wS - wH, 0);
-  const off = (i: 0 | 1 | 2) => u.cbMaster[i] + u.cbShadows[i] * wS + u.cbMidtones[i] * wM + u.cbHighlights[i] * wH;
-  const lum = 1 + u.cbLum[0] + u.cbLum[1] * wS + u.cbLum[2] * wM + u.cbLum[3] * wH;
-  return [(r + off(0)) * lum, (g + off(1)) * lum, (b + off(2)) * lum];
+  [r, g, b] = additionalColour([r, g, b], u);
+  return [r,g,b];
+}
+
+/** Mac 2.4.1 colour-circle operations. Called only after ordinary saturation. */
+export function additionalColour(rgb: [number, number, number], u: Layer2Uniforms): [number, number, number] {
+  let [r, g, b] = rgb;
+  if (u.vibrance !== 0) {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const saturation = mx > 1e-4 ? sat((mx - mn) / mx) : 0;
+    const l = luma(r, g, b), k = Math.max(1 + u.vibrance * (1 - saturation), 0);
+    r = l + (r - l) * k; g = l + (g - l) * k; b = l + (b - l) * k;
+  }
+  if (u.hslActive) {
+    const l = luma(r, g, b), px = r - 0.5 * (g + b), py = 0.8660254 * (g - b);
+    const chroma = Math.hypot(px, py);
+    if (chroma >= 1e-6) {
+      const h = (Math.atan2(py, px) * 180 / Math.PI + 360) % 360;
+      const centres = [0, 30, 60, 120, 180, 240, 270, 300, 360];
+      let i = 0; while (i < 7 && h >= centres[i + 1]!) i++;
+      const j = (i + 1) % 8, w = smoothstep(centres[i]!, centres[i + 1]!, h);
+      const mix = (values: number[]) => values[i]! * (1 - w) + values[j]! * w;
+      const turn = mix(u.hslHue), scale = Math.max(1 + mix(u.hslSat), 0);
+      const x = (px * Math.cos(turn) - py * Math.sin(turn)) * scale;
+      const q = (px * Math.sin(turn) + py * Math.cos(turn)) * scale / 0.8660254;
+      const s = -2 * 0.2126 * x - (0.7152 - 0.0722) * q;
+      const lift = 1 + 0.5 * mix(u.hslLum) * smoothstep(0, 0.2, chroma);
+      r = (l + x + 0.5 * s) * lift; g = (l + 0.5 * (s + q)) * lift; b = (l + 0.5 * (s - q)) * lift;
+    }
+  }
+  if (u.mixerActive) {
+    const row = (i: number) => u.mixer[i]! * r + u.mixer[i + 1]! * g + u.mixer[i + 2]! * b;
+    return [row(0), row(3), row(6)];
+  }
+  return [r, g, b];
 }
 
 function lookup(tables: Float32Array, x: number, row: number): number {
@@ -384,6 +506,12 @@ export function layer2Pixel(
     g *= k;
     b *= k;
   }
+  const key=sat(luma(r,g,b)+u.cbBalance);
+  const weights=[0,.5,1].map(center=>Math.exp(-.5*((center-key)/u.cbSpread)**2));
+  const sum=weights[0]!+weights[1]!+weights[2]!, wS=weights[0]!/sum,wM=weights[1]!/sum,wH=weights[2]!/sum;
+  const lift=u.cbLum[0]+u.cbLum[1]*wS+u.cbLum[2]*wM+u.cbLum[3]*wH;
+  const tint=(k:0|1|2)=>lift+u.cbMaster[k]+u.cbShadows[k]*wS+u.cbMidtones[k]*wM+u.cbHighlights[k]*wH;
+  r+=tint(0);g+=tint(1);b+=tint(2);
   return [sat(r), sat(g), sat(b)];
 }
 
@@ -407,6 +535,16 @@ function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const bounded = (v: unknown, d = 0, lo = -100, hi = 100) => clamp(num(v, d), lo, hi);
+
+function decodeParametric(v: unknown): ParametricCurve {
+  const o = obj(v);
+  const shadowSplit = bounded(o.shadowSplit, 0.25, 0.05, 0.85);
+  const midtoneSplit = bounded(o.midtoneSplit, 0.5, shadowSplit + 0.05, 0.9);
+  const highlightSplit = bounded(o.highlightSplit, 0.75, midtoneSplit + 0.05, 0.95);
+  return { shadows: bounded(o.shadows), darks: bounded(o.darks), lights: bounded(o.lights), highlights: bounded(o.highlights),
+    shadowSplit, midtoneSplit, highlightSplit };
+}
 
 function decodeCurve(v: unknown): Curve {
   const pts = obj(v).points;
@@ -431,7 +569,12 @@ export function decodeAdjustments(raw: unknown): Adjustments {
   const c = obj(o.curves);
   const cb = obj(o.colorBalance);
   const v = obj(o.vignette);
+  const hsl = obj(o.hsl), mixer = obj(o.channelMixer), parametric = obj(c.parametric);
   return {
+    ...(o.grade?{grade:readPhotoGrade(o.grade)}:{}),
+    ...disabledGroups(o.disabledGroups),
+    masks: decodeMasks(o.masks),
+    watermarks: decodeWatermarks(o.watermarks),
     enabled: typeof o.enabled === 'boolean' ? o.enabled : true,
     temperature: num(o.temperature, d.temperature),
     tint: num(o.tint, d.tint),
@@ -439,6 +582,14 @@ export function decodeAdjustments(raw: unknown): Adjustments {
     contrast: num(o.contrast, d.contrast),
     brightness: num(o.brightness, d.brightness),
     saturation: num(o.saturation, d.saturation),
+    vibrance: bounded(o.vibrance),
+    hsl: Object.fromEntries(HSL_BANDS.map(k => {
+      const v = obj(hsl[k]);
+      return [k, { hue: bounded(v.hue), saturation: bounded(v.saturation), luminance: bounded(v.luminance) }];
+    })) as HSLSet,
+    channelMixer: Object.fromEntries(MIXER_CHANNELS.map(k => [k,
+      Object.fromEntries(MIXER_CHANNELS.map(c => [c, bounded(obj(mixer[k])[c])])),
+    ])) as ChannelMixer,
     highlights: num(o.highlights, d.highlights),
     shadows: num(o.shadows, d.shadows),
     blackPoint: num(o.blackPoint, d.blackPoint),
@@ -449,6 +600,7 @@ export function decodeAdjustments(raw: unknown): Adjustments {
       red: decodeCurve(c.red),
       green: decodeCurve(c.green),
       blue: decodeCurve(c.blue),
+      parametric: Object.fromEntries(CURVE_CHANNELS.map(k => [k, decodeParametric(parametric[k])])) as ParametricSet,
     },
     colorBalance: {
       master: decodeZone(cb.master),

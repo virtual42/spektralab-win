@@ -14,6 +14,7 @@ describe('hostMessage', () => {
   it('translates known texts in Chinese and keeps the detail of prefixed ones', () => {
     setLanguage('simplifiedChinese');
     expect(hostMessage('camera profile was not matched uniquely')).toBe('没有唯一匹配到相机配置文件');
+    expect(hostMessage('open: Insufficient system commit budget for Vulkan allocation; retain preview and retry after freeing resources')).toContain('Windows 可用提交内存不足');
     expect(hostMessage('not found: D:/a.NEF')).toBe('找不到文件：D:/a.NEF');
     expect(hostMessage('lens correction: lens profile was not matched uniquely')).toBe('镜头校正：没有唯一匹配到镜头配置文件');
   });

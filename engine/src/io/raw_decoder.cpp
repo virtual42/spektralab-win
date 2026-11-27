@@ -1,4 +1,6 @@
 #include "raw_decoder.hpp"
+#include "raw_calibration.hpp"
+#include "../core/preview_workload.hpp"
 #include "raw_headroom.hpp"
 #include "raw_camera.hpp"
 
@@ -41,7 +43,7 @@ unsigned raw_worker_limit() {
         if (parsed.ec != std::errc{} || parsed.ptr != end || requested == 0)
             throw std::invalid_argument("SPEKTRALAB_RAW_THREADS must be a positive integer");
     }
-    return raw_openmp_enabled() ? std::min(requested, available) : 1u;
+    return raw_openmp_enabled() ? std::min(requested, PreviewWorkload::workers(available)) : 1u;
 }
 
 RawDecodeThreadScope::RawDecodeThreadScope() : workers_(raw_worker_limit()) {
@@ -170,9 +172,8 @@ bool capture_source_metadata(const LibRaw& raw, RawMetadata& metadata,
         sizes.pixel_aspect};
     metadata.raw_flip = sizes.flip;
     metadata.colour_channels = data.idata.colors;
-    for (unsigned row = 0; row < 3; ++row)
-        for (unsigned col = 0; col < 3; ++col)
-            metadata.camera_from_xyz[row * 3 + col] = color.cam_xyz[row][col];
+    if (!camera_matrix(data.idata, color, metadata.camera_from_xyz.data()))
+        metadata.camera_from_xyz.fill(0);
     metadata.as_shot_wb_applied = color.as_shot_wb_applied != 0;
     metadata.black = color.black;
     metadata.white_level = color.maximum;

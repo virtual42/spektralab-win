@@ -37,6 +37,7 @@
 #include "digital_intermediate.hpp"
 #include "hanatos.hpp"
 #include "image.hpp"
+#include "local_masks.hpp"
 #include "params.hpp"
 #include "printing.hpp"
 #include "strip.hpp"
@@ -297,12 +298,67 @@ struct OverscanLayout {
     double base_rgb[3] = {1, 1, 1};       // the base's transmittance colour, linear output RGB
     double wall_glow = 0;                 // black holes: the wall's rim brightness
     double wall_scatter = 0.02;           // light scattered in the base widens the wall, mm
+    // API-SPEC §21.3 (2026-11-09): `perforated` keeps meaning "a 135 layout"
+    // (its fog, its edge print, its gate radii); `holes` is whether the film
+    // has perforations at all -- a 135 layout, or 120 cut from 65 mm cine
+    // film (`ks65`). The kernels read `holes`.
+    bool holes = false;
+    double perf_dt = 0;                   // both rows shifted across the film (ks65: the slitter's offset), mm
+    // API-SPEC §24: a cine gauge (Super 8, 16 mm, 35 mm 4-perf, 65 mm 5- and
+    // 15-perf): its holes' shape (0 KS, 1 Bell & Howell), rows (0 both, 1 the
+    // t-low edge, 2 the t-high edge), radius clamp and tolerance scale; the
+    // frames before and after it, the same picture this far along (0 on a
+    // single-frame gauge). Nothing is printed on it.
+    bool cine = false;
+    int perf_shape = 0, perf_rows = 0;
+    double perf_rmin = 0, perf_rmax = 0, perf_jit = 0;
+    double nb_prev = 0, nb_next = 0;
+    // API-SPEC §21.4: the lens's cos^n falloff over the picture; 0 = none.
+    double falloff = 0, falloff_f = 50, falloff_n = 4;
+    // API-SPEC §21.1: the camera's light leak as this frame shows it. kind 0 =
+    // none (off, or this frame does not show it); 1 band, 2 wash, 3 spot. The
+    // edge burn (API-SPEC §21.9) is `e_amp`, beside the kind (2026-11-16).
+    struct BigLeak {
+        int kind = 0;
+        double amp = 0;                   // raw exposure at the peak, before the across-film profile
+        double sc = 0, st = 0;            // band centre / wash's leaking end / spot centre (s), spot centre (t)
+        int edge = 0;                     // the bright long edge: 0 at t = 0, 1 at t = film_w
+        double sig_a = 1, sig_b = 1;      // band: the soft side's and the sharp side's sigma, mm
+        double dir = 1;                   // band: the soft side's direction along s; wash: into the frame
+        double tilt = 0;                  // tan of the band's tilt off square
+        double front = 0;                 // the share of front light (the core's)
+        double lambda = 30;               // the decay across the film from the bright edge, mm
+        double len = 10;                  // wash: decay length; spot: radius, mm
+        double core = 1;                  // band: the front light's sigma, mm
+        // The edge burn (API-SPEC §21.9): beside the kind since 2026-11-16 (it was
+        // kind 4 the day before), so any kind and it may both be on. `e_amp` > 0 is
+        // it on: its own peak (`leak_edge`, as `amp` is `leak_amount`'s, the same
+        // jitter) and its own front share. Each long edge's own light below,
+        // [0] the edge at t = 0, [1] at t = film_w.
+        double e_amp = 0;                 // raw exposure at its peak, x e_str; 0 = none
+        double e_front = 0;               // its share of front light
+        double e_str[2] = {0, 0};         // its strength, x amp, at the very edge
+        double e_len[2] = {1, 1};         // its e-length inward, mm
+        double e_und[2] = {0, 0};         // how far the undulation moves the e-length (a fraction)
+        double e_k[2] = {0, 0};           // the undulation's two slow wave numbers along the film, rad/mm
+        double e_ph[4] = {0, 0, 0, 0};    // their phases: edge 0's two, then edge 1's
+        double e_jit = 0;                 // the strength's swing along the film, stops
+        double e_core = 0.3;              // the front light's e-length, x e_len
+        double e_p0 = 0, e_p1 = 0;        // perforated: the hole row's near and far side from each edge, mm
+        double e_pa = 0;                  // perforated: the light let in at the holes, x e_str (0 = none)
+        double e_shift = 0;               // the frame's place along the roll's pattern, mm
+    } leak;
+    double leak_rear_rgb[3] = {1, 0, 0}, leak_front_rgb[3] = {1, 1, 1};
+    // API-SPEC §21.4: Fujifilm's edge stripes (X-Tra 400, Pro 400H; every 135-gauge format).
+    bool stripes = false;
+    double stripe_g_rgb[3] = {0, 1, 0}, stripe_r_rgb[3] = {1, 0, 0};
 };
 
 class Pipeline {
 public:
-    Pipeline(gpu::Gpu* gpu, const Colour* colour, const Blob* blob, SetupCache* cache)
-        : gpu_(gpu), colour_(colour), blob_(blob), cache_(cache), blur_(gpu) {}
+    static std::string overscan_formats_json();
+    Pipeline(gpu::Gpu* gpu, const Colour* colour, const Blob* blob, SetupCache* cache, masks::GeometryCache* scene_masks=nullptr)
+        : gpu_(gpu), colour_(colour), blob_(blob), cache_(cache), blur_(gpu), scene_mask_cache_(scene_masks) {}
     // No destructor: every buffer it owns is a counted handle.
 
     // Bake everything that does not depend on a pixel or on the frame's size.
@@ -372,6 +428,10 @@ public:
     // and the auto-exposure gain `ev`. Leaves the pipeline's pitch as it was,
     // as `measure_meter_evs` does.
     bool scene_latitude_sample(const Image& in, double ev, std::vector<double>& E,
+                               std::string& error, const double* region = nullptr);
+    // Display-only distribution after the scene controls, on the curve's EV
+    // axes. Call on a separate sampler so no render or metering state changes.
+    bool scene_curve_histogram(const Image& in, double ev, Json& histogram,
                                std::string& error, const double* region = nullptr);
 
     // The EV the auto-exposure node applies instead of metering its own
@@ -506,7 +566,7 @@ public:
     /// `Progress::strip_plan`, because a plan nothing asserts on is a plan
     /// that can be off by a row and still hash green -- with every node
     /// whole-frame the arithmetic cannot notice.
-    std::vector<StripSpan> strip_plan(uint32_t plane_h) const;
+    std::vector<StripSpan> strip_plan(const Image& plane, size_t working_bytes) const;
 
     /// What a band read actually took: the strip it is *for*, and the rows it
     /// actually holds, which are the strip's plus `halo` each side **clamped to
@@ -552,8 +612,8 @@ public:
     /// and it is a scaffold, not the shipping shape. §4.4's topology is
     /// strip-outer within segments, with whole-frame nodes materialised once
     /// per run at a segment boundary -- step 5's shape, not this one.
-    bool run_film_striped(const Image& in, Image& out, Progress* progress, std::string& error);
-    bool run_print_striped(const Image& cmy, Image& out, Progress* progress, std::string& error);
+    bool run_film_striped(const Image& in, Image& out, Progress* progress, std::string& error, size_t working_bytes = 0);
+    bool run_print_striped(const Image& cmy, Image& out, Progress* progress, std::string& error, size_t working_bytes = 0);
 
     // The film's pixel pitch for the frame most recently run through
     // `run_film`, in micrometres. Grain, halation and the DIR-coupler
@@ -643,6 +703,7 @@ private:
 
     // --- per-node bodies, in topology order -----------------------------
     bool node_input_cast(const Image& in, Image& out, std::string& error);
+    bool node_diffusion(const Image& in, Image& out, bool printing, std::string& error);
     bool node_decode_input(const Image& in, Image& out, std::string& error);
     bool node_geometry(const Image& in, Image& out, std::string& error);
     bool node_auto_exposure(const Image& in, Image& out, std::string& error);
@@ -675,6 +736,8 @@ private:
     // RFC-023's Scene Latitude Mapping (`scene_latitude.cpp`): pointwise,
     // before `node_upsample`, and not dispatched at all while it is off.
     bool scene_latitude_wanted() const;
+    bool scene_curve_wanted() const;
+    bool node_scene_curve(const Image& in, Image& out, std::string& error);
     bool node_scene_latitude(const Image& in, Image& out, std::string& error);
 
     // RFC-024's virtual contrast mask (`contrast_mask.cpp`). `prepare` runs
@@ -732,6 +795,9 @@ private:
     int node_count_ = 0;
     double pixel_size_um_ = 0.0;
     uint32_t source_long_edge_ = 0;
+    uint32_t local_mask_source_w_ = 1, local_mask_source_h_ = 1;
+    masks::Baked local_masks_;
+    masks::GeometryCache* scene_mask_cache_;
     Progress* progress_ = nullptr;
     std::optional<double> injected_ev_;
     std::optional<double> last_ae_ev_;
@@ -755,6 +821,8 @@ private:
 
     // --- baked, persistent ----------------------------------------------
     struct Baked {
+        gpu::BufferRef polar_gamut;
+        uint32_t polar_mode = 0;
         gpu::BufferRef tc_lut;
         size_t tc_lut_side = 0;
 
@@ -831,6 +899,7 @@ private:
 
     // black/white references
     bool bw_active_ = false;
+    double film_bw_gain_ = 1.0;
     double y_black_ = 0.0, y_white_ = 1.0;
     double black_level_ = 0.0, white_level_ = 1.0;
     Vec log_raw_print_black_, log_raw_print_white_;

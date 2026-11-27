@@ -36,15 +36,45 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('decoded source preview', () => {
+  it('finishes a cold film open without a decoded-original readback and reads it when Split is selected', async () => {
+    await session.select('/owned/b.ARW');
+    session.noteCanvasPx(1800, 1000);
+    session.noteDisplaySpace('display-p3');
+    await vi.advanceTimersByTimeAsync(700);
+    expect(frames.frameImages.print).toBeTruthy();
+    expect(fake.source).not.toHaveBeenCalled();
+    session.setCanvasMode('split');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fake.source).toHaveBeenCalledExactlyOnceWith('s2', expect.objectContaining({ display: 'display-p3' }));
+  });
+
   it('bounds source readback, refreshes P3 and 100% detail, and does not transfer again for pan', async () => {
     await session.refreshOriginal();
     expect(fake.source).toHaveBeenCalledWith('s1', expect.objectContaining({ long_edge: 2560, display: 'srgb' }));
     session.setView({ cx: .2 }); await vi.advanceTimersByTimeAsync(1);
     expect(fake.source).toHaveBeenCalledTimes(1);
+    session.setOriginal(true);
     session.noteDisplaySpace('display-p3'); await vi.advanceTimersByTimeAsync(1);
     expect(frames.frameImages.original?.colorSpace).toBe('Display P3');
+    session.setOriginal(false);
     session.setView({ fit: false, zoom: 1 }); await vi.advanceTimersByTimeAsync(1);
+    expect(fake.source).toHaveBeenCalledTimes(2);
+    session.setOriginal(true); await vi.advanceTimersByTimeAsync(1);
     expect(fake.source).toHaveBeenLastCalledWith('s1', expect.objectContaining({ long_edge: 0, display: 'display-p3' }));
+  });
+
+  it('keeps the detailed original when zooming back out and in on a split view', async () => {
+    session.setCanvasMode('split');
+    await vi.advanceTimersByTimeAsync(1);
+    const readbacks = () => fake.source.mock.calls.map(([, opts]) => opts.long_edge);
+    expect(readbacks()).toEqual([2560]);
+    for (const zoom of [.6, .8, 1, 2, .3, .7]) {
+      session.setView({ fit: false, zoom });
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    session.zoomToFit();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(readbacks()).toEqual([2560, 5120, 0]);
   });
 
   it('coalesces changes and rejects the old decoded source after a photo switch', async () => {
@@ -64,6 +94,7 @@ describe('decoded source preview', () => {
     let finish!: (im: RgbaImage) => void;
     fake.thumbnail.mockImplementationOnce(() => new Promise<RgbaImage>((r) => { finish = r; }));
     await session.select('/owned/b.ARW');
+    session.setOriginal(true);
     await vi.advanceTimersByTimeAsync(1);
     const decoded = frames.frameImages.original;
     finish(image('embedded')); await vi.advanceTimersByTimeAsync(1);
@@ -79,7 +110,7 @@ describe('decoded source preview', () => {
 describe('neutral RAW white balance', () => {
   it('uses normalized source coordinates, records one undo and restores the previous preview mode', async () => {
     session.startNeutralPick();
-    expect(state()).toMatchObject({ tool: 'neutral', showingOriginal: true });
+    expect(state()).toMatchObject({ tool: 'neutral', showingOriginal: false });
     await session.pickNeutralAt(.25, .75);
     expect(fake.pick).toHaveBeenCalledWith('s1', .25, .75);
     expect(state()).toMatchObject({ tool: 'select', showingOriginal: false,
@@ -108,4 +139,23 @@ describe('neutral RAW white balance', () => {
     await session.pickNeutralAt(.2, .3);
     expect(state().sidecar.decode.whiteBalance).toBe('Custom');
   });
+});
+
+it('reports a limited RAW pick and clears a previous rejected sample on success', async () => {
+  const original=state().sidecar.decode;
+  fake.pick.mockRejectedValueOnce(new Error('neutral pick: choose an unclipped patch away from deep shadows'));
+  session.startNeutralPick(); await session.pickNeutralAt(.1,.5);
+  expect(state().sidecar.decode).toEqual(original);
+  fake.pick.mockResolvedValueOnce({temperature_k:50000,tint:12,limited:true});
+  await session.pickNeutralAt(.3,.5);
+  expect(state().lastError).toBeNull();
+  expect(state().status).toMatch(/limit|上限|边界|范围/i);
+  expect(state().sidecar.decode.temperature).toBe(50000);
+});
+
+it('clears the picking prompt when the user cancels without a new sample', () => {
+  session.startNeutralPick();
+  session.setTool('select');
+  expect(state().status).toBe('');
+  expect(state().undo).toHaveLength(0);
 });

@@ -1,13 +1,17 @@
+import { useSettings, settingsStore } from '../state/settings';
+import { useUpdateStatus } from './AutomaticUpdateCheck';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { host } from '../host/client';
 import { inTauri } from '../host/transport';
 import { platform } from '../platform';
 import { tz } from '../i18n';
-import { ToggleRow } from '../controls/controls';
+import { ParameterReset, ToggleRow } from '../controls/controls';
 import { clearDisplayCache, configureDisplayCache, displayCacheStatus, setDisplayCacheDirectory, type DisplayCacheStatus } from '../state/displayCache';
 import { checkWindowsUpdate, type UpdateStatus } from './updateCheck';
+import { StorageSettings } from './StorageSettings';
 
+const DEFAULT_CACHE_GIB = 16; // frame_cache.rs DEFAULT_CAP
 const GiB = 1024 ** 3;
 export function formatBytes(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—';
@@ -21,7 +25,7 @@ export function MemorySettings() {
   const [memory, setMemory] = useState<MemoryReport | null>(null);
   const [cache, setCache] = useState<DisplayCacheStatus | null>(null);
   const [cacheLoading, setCacheLoading] = useState(true);
-  const [limit, setLimit] = useState('16');
+  const [limit, setLimit] = useState(String(DEFAULT_CACHE_GIB));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const cacheRevision = useRef(0);
@@ -90,9 +94,9 @@ export function MemorySettings() {
         {cache.error
           ? <p className="caption" role="status">{tz('Cache folder unavailable. Choose another folder or restore the default.', '缓存目录不可用。请选择其他目录或恢复默认位置。')} {cache.error}</p>
           : <p className="caption">{formatBytes(cache.bytes)} / {formatBytes(cache.cap_bytes)} · {cache.entries} {tz('pictures', '张图片')}</p>}
-        <label>{tz('Limit (GiB; 0 disables disk caching)', '上限（GiB；0 关闭磁盘缓存）')}
+        <div className="inline-parameter"><ParameterReset label={tz('Cache limit','缓存上限')} disabled={busy || limit===String(DEFAULT_CACHE_GIB)} onReset={()=>setLimit(String(DEFAULT_CACHE_GIB))}/><label>{tz('Limit (GiB; 0 disables disk caching)', '上限（GiB；0 关闭磁盘缓存）')}
           <input aria-label={tz('Cache limit', '缓存上限')} type="number" min="0" max="64" step="1" value={limit} onChange={(e) => setLimit(e.target.value)} disabled={busy} style={{ width: 80, marginLeft: 8 }} />
-        </label>
+        </label></div>
         <div className="row" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
           <button className="btn" disabled={busy || !!cache.error} onClick={applyLimit}>{tz('Apply limit', '应用上限')}</button>
           <button className="btn" disabled={busy || !!cache.error} onClick={() => void updateCache(clearDisplayCache)}>{tz('Clear display cache', '清空显示缓存')}</button>
@@ -108,12 +112,15 @@ export function MemorySettings() {
         : cacheLoading ? tz('Loading display cache…', '正在加载显示缓存…')
           : tz('Display cache is unavailable.', '显示缓存不可用。')}</p>}
     </div>
+    <StorageSettings />
     {error && <p className="caption" role="alert">{error}</p>}
   </>;
 }
 
 export function UpdateSettings({ version, os }: { version?: string; os?: string }) {
-  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const status=useUpdateStatus(s=>s.status);
+  const setStatus=(status:UpdateStatus)=>useUpdateStatus.setState({status});
+  const auto=useSettings(s=>s.autoCheckUpdates);
   const [checking, setChecking] = useState(false);
   const check = async () => {
     setChecking(true);
@@ -122,10 +129,11 @@ export function UpdateSettings({ version, os }: { version?: string; os?: string 
   };
   return <div className="settings-group">
     <h3>{tz('Windows updates', 'Windows 更新')}</h3>
+    <label><input type="checkbox" checked={auto} onChange={e=>settingsStore.getState().set('autoCheckUpdates',e.target.checked)}/>{tz('Automatically check once daily','每天自动检查一次')}</label>
     <button className="btn" disabled={checking || !version || (!!os && !/windows/i.test(os))} onClick={() => void check()}>
       {checking ? tz('Checking…', '正在检查…') : !version ? tz('Loading app version…', '正在读取应用版本…') : tz('Check for Windows updates', '检查 Windows 更新')}
     </button>
-    <p className="caption">{tz('Checks public releases only when pressed. Only a published Windows x64 package counts as an update. No photographs or settings are sent; installation is manual.', '仅在点击时检查公开发布。只有已发布的 Windows x64 安装包才视为更新；不发送照片或设置，更新由你手动安装。')}</p>
+    <p className="caption">{tz('Checks public releases manually, or daily when enabled. Open the release page to download the standard or full Windows x64 portable ZIP. Photos and settings stay on this computer.', '可手动检查，或开启每天自动检查公开发布。在发布页下载标准或完整 Windows x64 便携 ZIP，解压即可运行。照片和设置保存在本机。')}</p>
     {status && <div className="caption" role="status">
       {status.kind === 'available' || status.kind === 'current' ? <>
         {status.kind === 'available' ? tz('Windows update available', '发现 Windows 更新') : tz('No newer matching Windows release', '没有更新的匹配 Windows 版本')}: {status.version}<br />{status.asset}

@@ -73,7 +73,7 @@ struct RawMetadata {
     std::array<float, 12> rgb_cam{};
     int colour_channels = 0;
     // XYZ -> camera, the same D65 calibration used for host Kelvin/tint.
-    std::array<float, 9> camera_from_xyz{};
+    std::array<double, 9> camera_from_xyz{};
     // The matrix is LibRaw's actual camera-to-
     // ProPhoto matrix, captured at its float conversion boundary. The scale
     // restores the min-WB exposure convention after max-WB normalisation

@@ -20,18 +20,18 @@ export interface PairHole {
   decode: DecodeSettings; geometry: Geometry; autoExposure: boolean; meterMethod?: string | null;
   print?: PairPrint | null; adjustments?: Adjustments | null; printScope: PairScope; exposureScope: PairScope;
 }
-export interface HalfFramePair { schemaVersion: number; folder: string; left: PairHole | null; right: PairHole | null; spacingMM: number; onStrip: boolean; turned: boolean }
+export interface HalfFramePair { kind?:'doubleExposure'; mix?:number; aspect?:number; schemaVersion: number; folder: string; left: PairHole | null; right: PairHole | null; spacingMM: number; onStrip: boolean; turned: boolean }
 export const PAIR_SIDES: PairSide[] = ['left', 'right'];
-export function isPairPath(path: string) { return /\.spektrapair$/i.test(path); }
+export function isPairPath(path: string) { return /\.(spektrapair|spektradouble)$/i.test(path); }
 export const pairSpacing = (p: HalfFramePair) => p.onStrip ? 1 : clamp(p.spacingMM, .5, 2);
-export const pairAspect = (p: HalfFramePair) => p.turned ? 4 / 3 : 3 / 4;
+export const pairAspect = (p: HalfFramePair) => p.kind==='doubleExposure' ? p.aspect??1.5 : p.turned ? 4 / 3 : 3 / 4;
 export function newPair(folder: string): HalfFramePair { return { schemaVersion: 1, folder, left: null, right: null, spacingMM: 1, onStrip: false, turned: false }; }
 export function newHole(path: string): PairHole { return { path, placement: { ...PLACEMENT_DEFAULT }, exposureEV: 0, decode: { ...DECODE_DEFAULT }, geometry: GEOMETRY_DEFAULT, autoExposure: true, printScope: 'film', exposureScope: 'frame' }; }
 const obj = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const num = (v: unknown, fallback: number, lo = -Infinity, hi = Infinity) => typeof v === 'number' && Number.isFinite(v) ? clamp(v, lo, hi) : fallback;
 export function decodePair(raw: unknown): HalfFramePair | null {
   const p = obj(raw);
-  if (typeof p.folder !== 'string' || (p.schemaVersion !== undefined && p.schemaVersion !== 1)) return null;
+  if (typeof p.folder !== 'string' || (p.kind==='doubleExposure'?p.schemaVersion!==2:(p.schemaVersion!==undefined&&p.schemaVersion!==1)||p.kind!==undefined)) return null;
   function hole(raw: unknown): PairHole | null {
     if (raw == null) return null;
     const h = obj(raw), pl = obj(h.placement), pr = obj(h.print);
@@ -41,16 +41,16 @@ export function decodePair(raw: unknown): HalfFramePair | null {
       exposureEV: num(h.exposureEV, 0, -5, 5), decode: decodeSidecar({ decode: h.decode }).decode,
       exposureBaselineEV: num(h.exposureBaselineEV, 0, -64, 64),
       geometry: decodeGeometry(h.geometry), autoExposure: h.autoExposure !== false,
-      printScope: h.printScope === 'frame' ? 'frame' : 'film', exposureScope: h.exposureScope === 'film' ? 'film' : 'frame',
+      printScope: h.printScope === 'frame' ? 'frame' : 'film', exposureScope: p.kind!=='doubleExposure' && h.exposureScope === 'film' ? 'film' : 'frame',
     };
     if (typeof h.meteredEV === 'number' && Number.isFinite(h.meteredEV)) out.meteredEV = h.meteredEV;
     if (typeof h.meteredFor === 'string') out.meteredFor = h.meteredFor;
     if (typeof h.meterMethod === 'string') out.meterMethod = h.meterMethod;
     if (h.adjustments) out.adjustments = decodeAdjustments(h.adjustments);
-    if (h.print) out.print = { brightnessStops: num(pr.brightnessStops, 0, -3, 3), yFilterShift: num(pr.yFilterShift, 0, -1, 1), mFilterShift: num(pr.mFilterShift, 0, -1, 1), preflashExposure: num(pr.preflashExposure, 0, 0, .03) };
+    if (h.print) out.print = { brightnessStops: num(pr.brightnessStops, 0, -3, 3), yFilterShift: num(pr.yFilterShift, 0, -1, 1), mFilterShift: num(pr.mFilterShift, 0, -1, 1), preflashExposure: num(pr.preflashExposure, 0, 0, .2) };
     return out;
   }
-  try { return { schemaVersion: 1, folder: p.folder, left: hole(p.left), right: hole(p.right), spacingMM: num(p.spacingMM, 1, .5, 2), onStrip: p.onStrip === true, turned: p.turned === true }; }
+  try { return { ...(p.kind==='doubleExposure'?{kind:'doubleExposure' as const,mix:num(p.mix,.5,0,1),aspect:num(p.aspect,1.5,.1,10)}:{}), schemaVersion: p.kind==='doubleExposure'?2:1, folder: p.folder, left: hole(p.left), right: hole(p.right), spacingMM: num(p.spacingMM, 1, .5, 2), onStrip: p.onStrip === true, turned: p.turned === true }; }
   catch { return null; }
 }
 export function encodePair(p: HalfFramePair): Record<string, unknown> {
@@ -66,6 +66,7 @@ export function pairLayout(across: number, spacingMM = 1, turned = false): PairL
     rects: { left: { x: 0, y: 0, ...hole }, right: { x: turned ? 0 : advance, y: turned ? advance : 0, ...hole } } };
 }
 export function pairRects(p: HalfFramePair, across = 2400): Record<PairSide, PairRect> {
+  if(p.kind==='doubleExposure')return {left:{x:0,y:0,width:1,height:1},right:{x:0,y:0,width:1,height:1}};
   const l = pairLayout(across, pairSpacing(p), p.turned);
   const rect = (r: PairRect) => ({ x: r.x / l.size.width, y: r.y / l.size.height, width: r.width / l.size.width, height: r.height / l.size.height });
   return { left: rect(l.rects.left), right: rect(l.rects.right) };
@@ -89,6 +90,7 @@ export function sourcePairLayout(p: HalfFramePair, sizes: Partial<Record<PairSid
     across.push(p.turned ? cut.width : cut.height); longest = Math.max(longest, framed.width, framed.height);
   }
   let a = across.length ? Math.min(...across) : 2400;
+  if(p.kind==='doubleExposure'){const h=Math.max(8,Math.floor(a)),size={width:Math.max(1,Math.round(h*pairAspect(p))),height:h},rect={x:0,y:0,...size};return {size,hole:size,advance:0,rects:{left:rect,right:rect}};}
   if (longest > 0) a = Math.min(a, longest / (37 / 24));
   return pairLayout(a, pairSpacing(p), p.turned);
 }
@@ -137,10 +139,12 @@ export function pairFitRegion(pair: HalfFramePair, right: boolean): [number, num
   return [r.x, r.y, r.x + r.width, r.y + r.height];
 }
 export function pairFilmFormat(p: FilmParams, pair: HalfFramePair) {
+  if(pair.kind==='doubleExposure')return filmFormatMM(p.filmSide,p.sideLengthMM,Math.max(pairAspect(pair),1/pairAspect(pair)));
   return clamp((36 + pairSpacing(pair)) * filmFormatMM(p.filmSide, p.sideLengthMM, 24 / 18, 1) / 24, 4, 200);
 }
 /** Both preview and immutable export resolve the same physical pair and dates. */
 export function resolvePairParams(p: FilmParams, pair: HalfFramePair, first: FileMetadata | null, second: FileMetadata | null, catalog: StockCatalog): FilmParams {
+  if(pair.kind==='doubleExposure'){const base=resolveFilmEdgeParams(p,GEOMETRY_DEFAULT,first,catalog);return {...base,autoExposure:false,exposureBaselineEV:0,filmFormatMM:pairFilmFormat(p,pair),filmEdge:{...base.filmEdge,pair:false}};}
   // Old recipes used the ordinary 135 default for one 18×24 mm half frame.
   // Repair it for offline export as well as the editor's first open.
   if (p.filmFrame === FILM_PARAMS_DEFAULT.filmFrame && p.filmSide === FILM_PARAMS_DEFAULT.filmSide && p.sideLengthMM === FILM_PARAMS_DEFAULT.sideLengthMM)

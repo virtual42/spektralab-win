@@ -10,6 +10,7 @@ edit FILE --patch JSON|@FILE|- [--preview OUT.jpg]
 place FILE --highlight STOPS --shadow STOPS [--preview OUT.jpg]
 preview FILE -o OUT.jpg [--long-edge N]
 export FILE [--recipe NAME] [--to DIRECTORY]
+library --request JSON_OR_@FILE  (local catalogue/session operations)
 mcp  (newline JSON-RPC over stdio)
 Enable Settings > Agents first. Source photographs are never overwritten.\n`;
 async function main(){

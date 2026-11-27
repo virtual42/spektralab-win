@@ -62,3 +62,26 @@ it('does not submit a unit draft after its control becomes disabled', async () =
   await act(async () => field.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
   expect(commit).not.toHaveBeenCalled();
 });
+
+it('offers an individual reset and commits the configured nonzero value once', async () => {
+  const change=vi.fn(),commit=vi.fn();
+  await act(async()=>root.render(<ScrubSlider label="Density" range={[0,1]} zero={1} value={.42} onChange={change} onCommit={commit}/>));
+  const button=div.querySelector<HTMLButtonElement>('.parameter-reset');
+  expect(button).not.toBeNull();
+  await act(async()=>button!.click());
+  expect(change.mock.calls).toEqual([[1]]);
+  expect(commit.mock.calls).toEqual([[1]]);
+});
+
+it('can reset an uncommitted entry when the stored parameter is already at its default', async () => {
+  const change = vi.fn();
+  await act(async () => root.render(<ScrubSlider label="Density" range={[0,1]} zero={1} value={1} onChange={change}/>));
+  const field = div.querySelector('input')!, button = div.querySelector<HTMLButtonElement>('.parameter-reset')!;
+  expect(button.disabled).toBe(true);
+  await type(field, '0.42');
+  expect(button.disabled).toBe(false);
+  await act(async () => button.click());
+  expect(field.value).toBe('1.00');
+  await act(async () => field.blur());
+  expect(change).not.toHaveBeenCalled();
+});

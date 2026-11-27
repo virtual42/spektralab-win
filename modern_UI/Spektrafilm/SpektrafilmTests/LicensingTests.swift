@@ -95,10 +95,9 @@ final class LicensingTests: XCTestCase {
 
         let changelog = try XCTUnwrap(
             AboutWindow.licences.first { $0.id == "Profiles-and-LUTs-CHANGELOG.txt" })
-        // The licence asks for changes to be recorded beside the files rather
-        // than by editing it, and the honest answer has two halves: the
-        // profiles are untouched, the LUTs are derived.
-        XCTAssertTrue(changelog.body.contains("UNMODIFIED"))
+        // Credit the added print calibration together with the original films and derived LUTs.
+        XCTAssertTrue(changelog.body.contains("20 film profiles UNMODIFIED"))
+        XCTAssertTrue(changelog.body.contains("data.edr_tone_map"))
         XCTAssertTrue(changelog.body.contains("DERIVED"))
         XCTAssertTrue(changelog.body.contains("Andrea Volpato"))
     }

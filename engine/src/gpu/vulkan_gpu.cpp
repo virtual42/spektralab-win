@@ -12,7 +12,9 @@
 // no Vulkan driver gets an error message rather than a loader failure.
 #if !defined(__APPLE__) || defined(SPK_VULKAN_BACKEND)
 #include "gpu.hpp"
+#include "../core/preview_workload.hpp"
 #include "file_path.hpp"
+#include "windows_scratch.hpp"
 
 #include "volk.h"
 
@@ -44,6 +46,9 @@ struct Buffer {
     VkBuffer handle = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void* mapped = nullptr;
+#ifdef _WIN32
+    void* imported_pages = nullptr;
+#endif
     size_t bytes = 0;
     size_t requested_bytes = 0; // Current borrower size; bytes is pool capacity.
     VkDeviceSize allocation_bytes = 0;
@@ -51,6 +56,8 @@ struct Buffer {
     VkMemoryPropertyFlags memory_flags = 0;
     int refs = 1;
     bool persistent = false;
+    bool promoted = false;
+    bool scanline_tile = false;
 };
 
 // Test-only entry point, defined at the end of this file: forces the latch so
@@ -60,6 +67,17 @@ bool test_latch_device_lost(Gpu* gpu, std::string& error);
 namespace {
 
 constexpr uint32_t kWorkgroup = 256;
+
+#ifdef _WIN32
+uint64_t commit_reserve() {
+    constexpr uint64_t normal = 3ull << 30;
+    const char* value = std::getenv("SPEKTRAFILM_TEST_COMMIT_RESERVE_GIB");
+    if (!value || std::strlen(value) > 2 || *value < '0' || *value > '9') return normal;
+    char* end = nullptr;
+    const unsigned long gib = std::strtoul(value, &end, 10);
+    return !*end && gib >= 3 && gib <= 64 ? uint64_t(gib) << 30 : normal;
+}
+#endif
 
 std::string vk_error(const char* operation, VkResult result) {
     std::string text = std::string(operation) + " failed (VkResult " + std::to_string(int(result)) + ")";
@@ -95,13 +113,26 @@ constexpr KernelSpec kKernels[] = {
     {"spk_spectral_epilogue", 7, kWorkgroup},
     {"spk_print_exposure", 4, kWorkgroup},
     {"spk_cam16ucs_compress", 7, kWorkgroup},
+    {"spk_polar_gamut", 4, kWorkgroup},
+    {"spk_diffusion_fft", 5, kWorkgroup},
     {"spk_cctf_encode_matrix", 4, kWorkgroup},
     {"spk_to_rgba16", 3, kWorkgroup},
+    {"spk_view_watermark", 4, kWorkgroup},
+    {"spk_photo_grade", 6, kWorkgroup},
+    {"spk_mask_noise", 5, kWorkgroup},
+    {"spk_mask_bake", 3, kWorkgroup},
+    {"spk_scene_masks", 5, kWorkgroup},
+    {"spk_view_grade_local", 7, kWorkgroup},
+    {"spk_view_grade_local_float", 7, kWorkgroup},
     {"spk_view_grade", 5, kWorkgroup},
     {"spk_view_grade_float", 5, kWorkgroup},
     {"spk_view_grade_di", 6, kWorkgroup},
+    {"spk_view_projective", 4, kWorkgroup},
+    {"spk_perspective", 4, kWorkgroup},
     {"spk_view_geometry", 4, kWorkgroup},
     {"spk_view_pack", 4, kWorkgroup},
+    {"spk_view_gamut", 4, kWorkgroup},
+    {"spk_view_gamut_overlay", 3, kWorkgroup},
     {"spk_view_cam16", 8, kWorkgroup},
     {"spk_grain_layers", 8, kWorkgroup},
     {"spk_grain_layer_one", 8, kWorkgroup},
@@ -117,11 +148,14 @@ constexpr KernelSpec kKernels[] = {
     {"spk_edr", 5, kWorkgroup},
     {"spk_cctf_decode", 3, kWorkgroup},
     {"spk_zoom_bilinear_mirror", 3, kWorkgroup},
+    {"spk_scanline_band", 3, kWorkgroup},
     {"spk_geometry_resample_df", 4, kWorkgroup},
     {"spk_lut3d_trilinear", 6, kWorkgroup},
     {"spk_di_normalise", 5, kWorkgroup},
     {"spk_di_encode", 4, kWorkgroup},
+    {"spk_scene_curve", 5, kWorkgroup},
     {"spk_scene_latitude", 4, kWorkgroup},
+    {"spk_leak_frame", 4, kWorkgroup},
     {"spk_overscan_canvas", 4, kWorkgroup},
     {"spk_overscan_add_mask", 4, kWorkgroup},
     {"spk_overscan_film_present", 4, kWorkgroup},
@@ -182,8 +216,12 @@ public:
         // volkInitialize is idempotent; it only resolves the loader's entry.
         VkResult loader = volkInitialize();
         if (loader != VK_SUCCESS) {
+#ifdef _WIN32
+            error = "no Vulkan loader found (vulkan-1.dll); install the Vulkan driver for your integrated or discrete GPU";
+#else
             error = "no Vulkan loader found (libvulkan.so.1 / vulkan-1.dll); install a GPU driver "
                     "with Vulkan support, or Mesa's lavapipe for a CPU fallback";
+#endif
             return false;
         }
 #if defined(__APPLE__)
@@ -197,6 +235,11 @@ public:
         app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
         app.pApplicationName = "SpektraLab headless";
         app.apiVersion = VK_API_VERSION_1_0;
+#ifdef _WIN32
+        uint32_t loader_version = 0;
+        if (vkEnumerateInstanceVersion && vkEnumerateInstanceVersion(&loader_version) == VK_SUCCESS &&
+            loader_version >= VK_API_VERSION_1_1) app.apiVersion = VK_API_VERSION_1_1;
+#endif
         VkInstanceCreateInfo create{};
         create.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
         create.pApplicationInfo = &app;
@@ -260,6 +303,11 @@ public:
             vkGetPhysicalDeviceQueueFamilyProperties(candidate, &families_count, families.data());
             VkPhysicalDeviceProperties properties{};
             vkGetPhysicalDeviceProperties(candidate, &properties);
+            const auto& limits=properties.limits;
+            if (limits.maxComputeWorkGroupInvocations < kWorkgroup ||
+                limits.maxComputeWorkGroupSize[0] < kWorkgroup ||
+                limits.maxPerStageDescriptorStorageBuffers < 8 ||
+                limits.maxDescriptorSetStorageBuffers < 8) continue;
             for (uint32_t i = 0; i < families_count; ++i) {
                 if (!(families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) || !families[i].queueCount) continue;
                 const int score = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
@@ -272,15 +320,8 @@ public:
                 break;
             }
         }
-        if (!physical_) { error = "no Vulkan compute queue"; return false; }
+        if (!physical_) { error = "no Vulkan compute device meets the shader requirements"; return false; }
         storage_range_limit_ = properties_.limits.maxStorageBufferRange;
-        if (properties_.limits.maxComputeWorkGroupInvocations < kWorkgroup ||
-            properties_.limits.maxComputeWorkGroupSize[0] < kWorkgroup ||
-            properties_.limits.maxPerStageDescriptorStorageBuffers < 8 ||
-            properties_.limits.maxDescriptorSetStorageBuffers < 8) {
-            error = "Vulkan device limits are below the current shader layout";
-            return false;
-        }
         vkGetPhysicalDeviceMemoryProperties(physical_, &memory_properties_);
 
         const float priority = 1.0f;
@@ -295,21 +336,48 @@ public:
         device_create.pQueueCreateInfos = &queue_create;
         // The Vulkan spec requires a device that exposes
         // VK_KHR_portability_subset (MoltenVK) to have it enabled.
-        const char* portability_subset = "VK_KHR_portability_subset";
+        std::vector<const char*> device_extensions;
         {
             uint32_t n_ext = 0;
             if (vkEnumerateDeviceExtensionProperties(physical_, nullptr, &n_ext, nullptr) == VK_SUCCESS && n_ext) {
                 std::vector<VkExtensionProperties> ext(n_ext);
                 if (vkEnumerateDeviceExtensionProperties(physical_, nullptr, &n_ext, ext.data()) == VK_SUCCESS)
-                    for (const auto& e : ext)
-                        if (std::strcmp(e.extensionName, portability_subset) == 0) {
-                            device_create.enabledExtensionCount = 1;
-                            device_create.ppEnabledExtensionNames = &portability_subset;
+                    for (const auto& e : ext) {
+                        if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
+                            device_extensions.push_back("VK_KHR_portability_subset");
+#ifdef _WIN32
+                        if (app.apiVersion >= VK_API_VERSION_1_1 && properties_.apiVersion >= VK_API_VERSION_1_1 &&
+                            std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
+                            device_extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+                            has_memory_budget_ = true;
                         }
+                        if (app.apiVersion >= VK_API_VERSION_1_1 && properties_.apiVersion >= VK_API_VERSION_1_1 &&
+                            std::strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0) {
+                            VkPhysicalDeviceExternalBufferInfo info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
+                            info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                            info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+                            VkExternalBufferProperties external{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+                            vkGetPhysicalDeviceExternalBufferProperties(physical_, &info, &external);
+                            if (!(external.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) continue;
+                            VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+                            VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+                            props.pNext = &host;
+                            vkGetPhysicalDeviceProperties2(physical_, &props);
+                            import_alignment_ = host.minImportedHostPointerAlignment;
+                            device_extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+                        }
+#endif
+                    }
             }
         }
+        device_create.enabledExtensionCount = uint32_t(device_extensions.size());
+        device_create.ppEnabledExtensionNames = device_extensions.data();
         result = vkCreateDevice(physical_, &device_create, nullptr, &device_);
         if (result != VK_SUCCESS) { error = vk_error("vkCreateDevice", result); return false; }
+#ifdef _WIN32
+        if (import_alignment_) host_pointer_properties_ = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+            vkGetDeviceProcAddr(device_, "vkGetMemoryHostPointerPropertiesEXT"));
+#endif
         vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
 
         VkCommandPoolCreateInfo pool_create{};
@@ -536,7 +604,18 @@ public:
         // partition this list by persistent, and release already destroys the
         // last persistent reference. No allocation/reuse audit event occurred.
         b->persistent = true;
+        b->promoted = true;
         return true;
+    }
+    void recycle_promoted(Buffer* b) override {
+        std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
+        std::lock_guard<std::mutex> lock(buffers_mutex_);
+        if (std::find(buffers_.begin(), buffers_.end(), b) == buffers_.end() ||
+            !b->promoted || b->refs != 1) return;
+        // The caller still owns the sole reference. Only its subsequent
+        // release makes this exact-size plane available for a new render.
+        b->promoted = false;
+        b->persistent = false;
     }
     // File-backed host pages are a Metal-specific optimisation. This first
     // Vulkan path preserves ownership with ordinary persistent buffers.
@@ -566,6 +645,41 @@ public:
         }
     }
     void* contents(Buffer* b) override { return b ? b->mapped : nullptr; }
+#ifdef _WIN32
+    bool uses_host_pages(const Buffer* b) const override { return b && b->imported_pages; }
+    size_t pressure_band_bytes(size_t plane_bytes) const override {
+        if (!host_pointer_properties_ || plane_bytes < (32u << 20)) return 0;
+        MEMORYSTATUSEX status{}; status.dwLength = sizeof(status);
+        if (!GlobalMemoryStatusEx(&status)) return 0;
+        const auto reserve = commit_reserve();
+        // Film development can hold five RGB planes during a full-frame pass.
+        if (status.ullAvailPageFile > reserve && plane_bytes <= (status.ullAvailPageFile - reserve) / 5) return 0;
+        return 6u << 20;
+    }
+    BufferRef alloc_scanline_tile(size_t bytes, std::string& error) override {
+        return allocate(bytes, false, error, true);
+    }
+    bool copy_rows(Buffer* dst, size_t dst_offset, size_t dst_stride,
+                   Buffer* src, size_t src_offset, size_t src_stride,
+                   size_t row_bytes, uint32_t rows, std::string& error) override {
+        if (!rows || !row_bytes || src==dst || src_stride<row_bytes || dst_stride<row_bytes ||
+            !validate_copy(dst,dst_offset,src,src_offset,row_bytes,error) ||
+            (rows-1)>(size_bytes(src)-src_offset-row_bytes)/src_stride ||
+            (rows-1)>(size_bytes(dst)-dst_offset-row_bytes)/dst_stride || ((src_stride|dst_stride)&3)) {
+            error="invalid Vulkan scanline copy";return false;
+        }
+        if(rows==1 || (src_stride==row_bytes && dst_stride==row_bytes))
+            return copy(dst,dst_offset,src,src_offset,row_bytes*rows,error);
+        std::vector<VkBufferCopy> regions(rows);
+        for(uint32_t y=0;y<rows;++y)regions[y]={src_offset+y*src_stride,dst_offset+y*dst_stride,row_bytes};
+        std::lock_guard<std::mutex> lock(dispatch_mutex_);
+        return submit_sync([&](VkCommandBuffer cmd){
+            device_barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+            vkCmdCopyBuffer(cmd,src->handle,dst->handle,rows,regions.data());
+            transfer_written(cmd);
+        },"Vulkan scanline copy",error);
+    }
+#endif
     size_t size_bytes(Buffer* b) const override { return b ? b->bytes : 0; }
 
     bool copy(Buffer* dst, size_t dst_offset, Buffer* src, size_t src_offset,
@@ -657,6 +771,9 @@ public:
         // through completion of the dispatch below.
         std::vector<BufferRef> inline_buffers;
         std::vector<VkDescriptorBufferInfo> infos(args.size());
+#ifdef _WIN32
+        bool file_backed = false;
+#endif
         for (size_t i = 0; i < args.size(); ++i) {
             Buffer* b = args[i].buffer;
             if (!b && args[i].bytes && args[i].size) {
@@ -670,6 +787,11 @@ public:
                 return false;
             }
             infos[i] = {b->handle, 0, VkDeviceSize(b->bytes)};
+#ifdef _WIN32
+            // A tiny coefficient table may also be backed by a file. Only
+            // image-sized operands change the scheduling cost of a dispatch.
+            file_backed |= b->imported_pages && b->requested_bytes >= (1u << 20);
+#endif
         }
 
         std::lock_guard<std::mutex> lock(dispatch_mutex_);
@@ -712,14 +834,35 @@ public:
         }
         vkUpdateDescriptorSets(device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
 
-        const bool submitted = submit_sync([&](VkCommandBuffer command) {
+        size_t dispatch_x = groups_x, rows_per_submit = groups_y;
+#ifdef _WIN32
+        // The Windows scheduler must be able to preempt work on a file-backed
+        // plane. An IIR invocation alone visits an entire scanline. Preserve
+        // the shaders' linear indices even on devices with a short X grid.
+        // The reduction uses the grid width as a stride and stays whole.
+        if (file_backed && std::strcmp(kernel, "spk_reduce_max") != 0) {
+            const size_t batch = std::strcmp(kernel, "spk_iir_df_acc") == 0 ? 1 : 1024;
+            const size_t max_y = properties_.limits.maxComputeWorkGroupCount[1];
+            dispatch_x = std::min(groups_x, std::max(batch, (groups + max_y - 1) / max_y));
+            rows_per_submit = 1;
+        }
+#endif
+        const size_t rows = (groups + dispatch_x - 1) / dispatch_x;
+        bool submitted = true;
+        for (size_t row = 0; row < rows && submitted; row += rows_per_submit) {
+            submitted = submit_sync([&](VkCommandBuffer command) {
                 device_barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
                 vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
                 vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout,
                                         0, 1, &set, 0, nullptr);
-                vkCmdDispatch(command, uint32_t(groups_x), uint32_t(groups_y), 1);
-            }, "Vulkan compute dispatch", error);
+                const uint32_t count = uint32_t(std::min(rows_per_submit, rows - row));
+                if (row == 0) vkCmdDispatch(command, uint32_t(dispatch_x), count, 1);
+#ifdef _WIN32
+                else vkCmdDispatchBase(command, 0, uint32_t(row), 0, uint32_t(dispatch_x), count, 1);
+#endif
+            }, kernel, error);
+        }
         vkDestroyDescriptorPool(device_, descriptor_pool, nullptr);
         return submitted;
     }
@@ -883,6 +1026,7 @@ private:
     // completion before any staging allocation or pooled buffer can be reused.
     template <typename Record>
     bool submit_sync(Record&& record, const char* operation, std::string& error) {
+        if (ScopedCancellation::requested()) { error = "render cancelled"; return false; }
         if (!device_usable(error)) return false;
         VkCommandBufferAllocateInfo allocate_info{};
         allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -905,8 +1049,11 @@ private:
                 submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
                 submit.commandBufferCount = 1;
                 submit.pCommandBuffers = &command;
+                auto* workload = PreviewWorkload::paced();
+                const auto start = workload ? PreviewWorkload::Clock::now() : PreviewWorkload::Clock::time_point{};
                 result = vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE);
                 if (result == VK_SUCCESS) result = vkQueueWaitIdle(queue_);
+                if (result == VK_SUCCESS && workload) workload->completed(start);
             }
             vkFreeCommandBuffers(device_, command_pool_, 1, &command);
         }
@@ -1030,7 +1177,7 @@ private:
         return out;
     }
 
-    BufferRef allocate(size_t bytes, bool persistent, std::string& error) {
+    BufferRef allocate(size_t bytes, bool persistent, std::string& error, bool scanline_tile = false) {
         if (bytes == 0 || bytes > std::numeric_limits<VkDeviceSize>::max()) {
             error = "invalid Vulkan buffer size";
             return {};
@@ -1045,16 +1192,25 @@ private:
             // constant request. Dispatch completion makes zero-ref blocks idle.
             for (auto it = buffers_.begin(); it != buffers_.end();) {
                 Buffer* b = *it;
-                if (bytes >= (size_t(1) << 20) && !b->persistent && b->refs == 0 && b->bytes > bytes &&
+                if (b->scanline_tile == scanline_tile && bytes >= (size_t(1) << 20) && !b->persistent && b->refs == 0 && b->bytes > bytes &&
                     b->bytes - bytes > std::max(bytes, size_t(64) << 20)) {
                     destroy_buffer(b); delete b; it = buffers_.erase(it);
                 } else ++it;
             }
             Buffer* best = nullptr;
-            for (Buffer* b : buffers_)
-                if (!b->persistent && b->refs == 0 && b->bytes >= bytes &&
-                    b->bytes - bytes <= std::max(bytes, size_t(64) << 20) &&
-                    (!best || b->bytes < best->bytes)) best = b;
+            for (Buffer* b : buffers_) {
+                if (b->persistent || b->refs || b->scanline_tile != scanline_tile || b->bytes < bytes ||
+                    b->bytes - bytes > std::max(bytes, size_t(64) << 20)) continue;
+#ifdef _WIN32
+                // Keep a strip in device memory between its input and output transfers.
+                if (bytes <= (16u << 20) && b->imported_pages && b->bytes > bytes * 2) continue;
+                if (best && bool(b->imported_pages) != bool(best->imported_pages)) {
+                    if (!b->imported_pages) best = b;
+                    continue;
+                }
+#endif
+                if (!best || b->bytes < best->bytes) best = b;
+            }
             if (best) {
                 best->refs = 1;
                 best->requested_bytes = bytes;
@@ -1073,6 +1229,30 @@ private:
         b->bytes = bytes;
         b->requested_bytes = bytes;
         b->persistent = persistent;
+        if (scanline_tile) {
+            // The direct scanline working set is bounded per device, even if
+            // several sessions render at once. All other planes keep the
+            // ordinary Windows reserve or use file-backed storage.
+            constexpr size_t tile_limit = 16u << 20;
+            constexpr size_t pool_limit = 64u << 20;
+            if (bytes <= tile_limit) {
+                // Portrait and landscape bands often differ by only a few bytes.
+                // Use the same capacities so alternating sweeps reuse the tiles.
+                constexpr size_t quantum = 256u << 10;
+                b->bytes = ((bytes + quantum - 1) / quantum) * quantum;
+                size_t total = 0;
+                for (const Buffer* block : buffers_) if (block->scanline_tile) total += block->allocation_bytes;
+                for (auto it = buffers_.begin(); total + b->bytes > pool_limit && it != buffers_.end();) {
+                    Buffer* idle = *it;
+                    if (idle->scanline_tile && idle->refs == 0) {
+                        total -= idle->allocation_bytes;
+                        destroy_buffer(idle); delete idle; it = buffers_.erase(it);
+                    } else ++it;
+                }
+                b->scanline_tile = total + b->bytes <= pool_limit;
+                if (!b->scanline_tile) b->bytes = bytes;
+            }
+        }
         bool memory_pressure = false;
         if (!create_buffer(*b, error, false, false, &memory_pressure)) {
             if (!memory_pressure) return {};
@@ -1082,7 +1262,7 @@ private:
             size_t freed = 0;
             for (auto it = buffers_.begin(); it != buffers_.end();) {
                 Buffer* idle = *it;
-                if (!idle->persistent && idle->refs == 0) {
+                if (!idle->persistent && !idle->scanline_tile && idle->refs == 0) {
                     freed += idle->allocation_bytes;
                     destroy_buffer(idle);
                     delete idle;
@@ -1121,6 +1301,79 @@ private:
             item.second.resident_peak = std::max(item.second.resident_peak, resident);
         }
     }
+
+#ifdef _WIN32
+    bool dedicated_heap_fits(uint32_t type, VkDeviceSize bytes) const {
+        if (!has_memory_budget_ || properties_.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return false;
+        const auto& memory = memory_properties_.memoryTypes[type];
+        if (!(memory.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) return false;
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+        properties.pNext = &budget;
+        vkGetPhysicalDeviceMemoryProperties2(physical_, &properties);
+        const auto heap = memory.heapIndex;
+        const VkDeviceSize limit = budget.heapBudget[heap], used = budget.heapUsage[heap];
+        const VkDeviceSize margin = std::max<VkDeviceSize>(256ull << 20, limit / 8);
+        return limit > used && limit - used > margin && bytes <= limit - used - margin;
+    }
+
+    // A mapped temporary file backs these pages instead of the Windows pagefile.
+    // All access still goes through the original Vulkan kernels and barriers.
+    bool create_file_buffer(Buffer& b, VkBufferCreateInfo create, bool staging, std::string& error) {
+        VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+        external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+        create.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        // Even a tiny uniform block must meet the import size/alignment rule.
+        // Keep b.bytes as its logical descriptor range.
+        const VkDeviceSize alignment = import_alignment_;
+        if (create.size > std::numeric_limits<VkDeviceSize>::max() - alignment) {
+            error = "Vulkan file-backed buffer is too large"; return false;
+        }
+        create.size = ((create.size + alignment - 1) / alignment) * alignment;
+        create.pNext = &external;
+        VkResult result = vkCreateBuffer(device_, &create, nullptr, &b.handle);
+        if (result != VK_SUCCESS) { error = vk_error("Vulkan file-backed buffer", result); return false; }
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device_, b.handle, &req);
+        const VkDeviceSize bytes = ((req.size + alignment - 1) / alignment) * alignment;
+        HANDLE file = windows_scratch_file(L"spektralab-vulkan-", error);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READWRITE, DWORD(bytes >> 32), DWORD(bytes), nullptr);
+        CloseHandle(file);
+        if (!mapping) { error = "Cannot back the Vulkan image in the temporary folder"; return false; }
+        b.imported_pages = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, SIZE_T(bytes));
+        CloseHandle(mapping);
+        if (!b.imported_pages || uintptr_t(b.imported_pages) % alignment) {
+            error = "Cannot map aligned pages for the Vulkan image"; return false;
+        }
+        VkMemoryHostPointerPropertiesEXT types{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+        result = host_pointer_properties_(device_, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, b.imported_pages, &types);
+        if (result != VK_SUCCESS) { error = vk_error("Vulkan file-backed memory types", result); return false; }
+        uint32_t index = 0;
+        while (index < memory_properties_.memoryTypeCount &&
+               (!(types.memoryTypeBits & req.memoryTypeBits & (1u << index)) ||
+                (staging && !(memory_properties_.memoryTypes[index].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)))) ++index;
+        if (index == memory_properties_.memoryTypeCount) { error = "No compatible Vulkan file-backed memory type"; return false; }
+        VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        dedicated.buffer = b.handle;
+        VkImportMemoryHostPointerInfoEXT import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
+        import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+        import.pHostPointer = b.imported_pages;
+        import.pNext = &dedicated;
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        alloc.pNext = &import; alloc.allocationSize = bytes; alloc.memoryTypeIndex = index;
+        result = vkAllocateMemory(device_, &alloc, nullptr, &b.memory);
+        if (result == VK_SUCCESS) result = vkBindBufferMemory(device_, b.handle, b.memory, 0);
+        if (result == VK_SUCCESS && staging) result = vkMapMemory(device_, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped);
+        if (result != VK_SUCCESS) {
+            latch_device_lost(result, "file-backed Vulkan allocation");
+            error = vk_error("Vulkan file-backed allocation", result); return false;
+        }
+        b.memory_type = index; b.memory_flags = memory_properties_.memoryTypes[index].propertyFlags;
+        b.allocation_bytes = bytes;
+        return true;
+    }
+#endif
 
     bool create_buffer(Buffer& b, std::string& error, bool staging = false, bool readback = false,
                        bool* memory_pressure = nullptr) {
@@ -1171,19 +1424,80 @@ private:
         // Device allocations can also consume Windows commit. Leave room for
         // the editor and for error recovery; physical RAM alone is insufficient.
         MEMORYSTATUSEX status{}; status.dwLength = sizeof(status);
-        uint64_t reserve = 3ull << 30;
-        // Diagnostic override can only increase protection. Allows recovery
-        // testing without actually exhausting the machine's memory.
-        if (const char* value = std::getenv("SPEKTRAFILM_TEST_COMMIT_RESERVE_GIB")) {
-            if (std::strlen(value) <= 2 && *value >= '0' && *value <= '9') {
-                char* end = nullptr;
-                const unsigned long gib = std::strtoul(value, &end, 10);
-                if (end && !*end && gib >= 3 && gib <= 64) reserve = uint64_t(gib) << 30;
-            }
+        const uint64_t reserve = commit_reserve();
+        const bool known_budget = GlobalMemoryStatusEx(&status) != 0;
+        const uint64_t headroom = status.ullAvailPageFile > reserve ? status.ullAvailPageFile - reserve : 0;
+        const bool near_limit = !staging && requirements.size >= (64ull << 20) &&
+                                headroom < requirements.size * 2 + (256ull << 20);
+        const bool small_allocation_fits = known_budget && status.ullAvailPageFile > (512ull << 20) + requirements.size;
+        const bool bounded_tile = b.scanline_tile && small_allocation_fits;
+        // A filter reads its coefficients for every sample. Putting even a
+        // 24-byte uniform on imported pages can stall the entire GPU sweep.
+        // Bound this working set just as we bound the scanline tiles. The
+        // normal reserve still applies to every large image allocation.
+        constexpr uint64_t table_size = 1ull << 20;
+        constexpr uint64_t band_limit = 16ull << 20;
+        bool bounded_work = false;
+        if (small_allocation_fits && headroom < requirements.size && !staging && !b.scanline_tile &&
+            (requirements.size <= table_size || (!b.persistent && requirements.size <= band_limit))) {
+            // Tables and strip intermediates each have a bounded device working
+            // set. Whole photographs may spill; the shaders operating on each
+            // strip should access local memory between its two DMA transfers.
+            const bool table = requirements.size <= table_size;
+            const uint64_t cap = table ? (16ull << 20) : (96ull << 20);
+            uint64_t used = 0;
+            for (const auto* block : buffers_)
+                if (!block->imported_pages && !block->scanline_tile && block->allocation_bytes <= band_limit &&
+                    (block->allocation_bytes <= table_size) == table) used += block->allocation_bytes;
+            bounded_work = used + requirements.size <= cap;
         }
-        if (GlobalMemoryStatusEx(&status) &&
-            (status.ullAvailPageFile <= reserve ||
-             requirements.size > status.ullAvailPageFile - reserve)) {
+        // Windows commit and a discrete adapter's local heap are different budgets.
+        // For a local plane, allow the fast path when the driver can keep it resident
+        // and even a full charge would leave 1 GiB of system commit. Integrated
+        // adapters, staging and drivers without budget reporting retain the old guard.
+        // A raised diagnostic reserve shifts both thresholds by the same amount.
+        const uint64_t local_commit_floor = reserve - (2ull << 30);
+        const bool local_fit = known_budget && !staging && (near_limit || headroom < requirements.size)
+            && status.ullAvailPageFile > local_commit_floor
+            && requirements.size <= status.ullAvailPageFile - local_commit_floor
+            && dedicated_heap_fits(memory_index, requirements.size);
+        const bool bounded = bounded_tile || bounded_work || local_fit;
+        // Reclaim idle device allocations before importing a file-backed plane.
+        // In particular, a live preview can leave a sizeable pool when full starts.
+        if (known_budget && !bounded && memory_pressure && (near_limit || headroom < requirements.size) &&
+            std::any_of(buffers_.begin(), buffers_.end(), [](const Buffer* idle) {
+                return !idle->persistent && !idle->scanline_tile && !idle->refs && !idle->imported_pages && idle->allocation_bytes >= (1u << 20);
+            })) {
+            *memory_pressure = true;
+            destroy_buffer(&b);
+            return false;
+        }
+        if (known_budget && !bounded && host_pointer_properties_ && (near_limit || headroom < requirements.size) &&
+            status.ullAvailPageFile > (512ull << 20) &&
+            status.ullAvailPhys > requirements.size + (2ull << 30)) {
+            destroy_buffer(&b);
+            if (std::getenv("SPEKTRAFILM_NODE_MEMORY"))
+                std::fprintf(stderr, "file_backed_allocation bytes=%llu headroom=%llu commit_free=%llu tile=%d staging=%d local_heap_fits=%d\n",
+                             static_cast<unsigned long long>(requirements.size), static_cast<unsigned long long>(headroom),
+                             static_cast<unsigned long long>(status.ullAvailPageFile), int(b.scanline_tile), int(staging),
+                             int(!staging && dedicated_heap_fits(memory_index, requirements.size)));
+            if (create_file_buffer(b, create, staging, error)) return true;
+            destroy_buffer(&b);
+            if (!device_usable(error) || !GlobalMemoryStatusEx(&status) ||
+                status.ullAvailPageFile < reserve || status.ullAvailPageFile - reserve < requirements.size) {
+                if (memory_pressure) *memory_pressure = true;
+                return false;
+            }
+            // A driver or temporary directory may refuse host imports. Still
+            // use ordinary GPU memory if it fits the original reserve.
+            result = vkCreateBuffer(device_, &create, nullptr, &b.handle);
+            if (result != VK_SUCCESS) { latch_device_lost(result, "vkCreateBuffer"); error = vk_error("vkCreateBuffer",result); return false; }
+            error.clear();
+        }
+        if (known_budget && !bounded && (status.ullAvailPageFile < reserve || requirements.size > status.ullAvailPageFile - reserve)) {
+            if (std::getenv("SPEKTRAFILM_NODE_MEMORY"))
+                std::fprintf(stderr, "commit_guard bytes=%llu headroom=%llu staging=%d file_import=%d\n",
+                             static_cast<unsigned long long>(requirements.size), static_cast<unsigned long long>(headroom), int(staging), int(host_pointer_properties_ != nullptr));
             error = "Insufficient system commit budget for Vulkan allocation; retain preview and retry after freeing resources";
             if (memory_pressure) *memory_pressure = true;
             destroy_buffer(&b);
@@ -1202,9 +1516,18 @@ private:
             result = vkMapMemory(device_, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped);
         if (result != VK_SUCCESS) {
             error = vk_error("Vulkan buffer memory", result);
-            if (memory_pressure) *memory_pressure =
-                result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            const bool exhausted = result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            if (memory_pressure) *memory_pressure = exhausted;
             destroy_buffer(&b);
+#ifdef _WIN32
+            // The budget is a snapshot; another program may acquire the heap first.
+            if (local_fit && exhausted && host_pointer_properties_ && GlobalMemoryStatusEx(&status) &&
+                status.ullAvailPageFile > (512ull << 20) && status.ullAvailPhys > requirements.size + (2ull << 30)) {
+                error.clear();
+                if (create_file_buffer(b, create, false, error)) return true;
+                destroy_buffer(&b);
+            }
+#endif
             return false;
         }
         if (transfer_timings_) {
@@ -1222,6 +1545,10 @@ private:
         if (b->mapped) vkUnmapMemory(device_, b->memory);
         if (b->handle) vkDestroyBuffer(device_, b->handle, nullptr);
         if (b->memory) vkFreeMemory(device_, b->memory, nullptr);
+#ifdef _WIN32
+        if (b->imported_pages) UnmapViewOfFile(b->imported_pages);
+        b->imported_pages = nullptr;
+#endif
         b->mapped = nullptr;
         b->handle = VK_NULL_HANDLE;
         b->memory = VK_NULL_HANDLE;
@@ -1286,6 +1613,9 @@ private:
             stage.pSpecializationInfo = &special;
             VkComputePipelineCreateInfo pipeline_create{};
             pipeline_create.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+#ifdef _WIN32
+            if (host_pointer_properties_) pipeline_create.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
+#endif
             pipeline_create.stage = stage;
             pipeline_create.layout = p.layout;
             result = vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipeline_create,
@@ -1323,6 +1653,11 @@ private:
     Buffer upload_staging_;
     Buffer read_staging_;
     size_t staging_chunk_bytes_ = kMaxStagingBytes;
+#ifdef _WIN32
+    bool has_memory_budget_ = false;
+    VkDeviceSize import_alignment_ = 0;
+    PFN_vkGetMemoryHostPointerPropertiesEXT host_pointer_properties_ = nullptr;
+#endif
     bool transfer_timings_ = false;
     // First VK_ERROR_DEVICE_LOST seen, latched: rendering work is refused from
     // here until the device is recreated. Mutable state guarded by its own

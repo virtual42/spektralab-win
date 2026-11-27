@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define SPK_PROJECTIVE
+#define SPK_LINEAR
+#include "spk_view_geometry_body.glsl"

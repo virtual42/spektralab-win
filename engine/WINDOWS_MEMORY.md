@@ -44,9 +44,24 @@ and trims; leave it off for timing. Diagnostic
 67108864 and cannot raise the production limit. Invalid values fail clearly.
 `SPK_TEST_RESIDENCY_FAILURE=write/read` is only a fault-injection test hook.
 
+## Opening a photo under Windows memory pressure
+
+The Vulkan allocator checks both available Windows commit and the driver’s
+dedicated heap budget on discrete adapters that expose `VK_EXT_memory_budget`.
+Before admitting a large plane against that heap budget, it checks that a
+full charge would leave 1 GiB of system commit and driver headroom. When large planes spill to mapped
+files, the film and print stages can stream through bounded GPU-resident
+strips. Neighbourhood filters retain their halos and scanline recurrences.
+The full-frame overscan path keeps its original execution order.
+
+The editor requests the decoded original when a visible surface needs it,
+including split view and negative framing. Opening a photo in Print gives
+the film preview priority. The native `first_view` draw event and the full
+render completion log measure these two stages independently.
+
 ## Measured memory
 
-Local RTX 5070 Ti, 4688x7028 Sony ARW (32,947,264 pixels), 2560 preview, default
+Local Windows GPU, 4688x7028 Sony ARW (32,947,264 pixels), 2560 preview, default
 Portra 400 / Portra Endura effects. Baseline is preserved build
 `build-widegamut-20261012`, commit `9c03b68`; candidate is the independent
 `build-memory-20261017`. Evidence is under the workspace's

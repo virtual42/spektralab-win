@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from '../host/transport';
 import type { RgbaImage } from '../host/client';
+import { filmComparisons, tablePictures } from './encodedPreviews';
 import { decodeFrame, encodeFrame } from '@shared/framing';
 
 export interface DisplayCacheDescriptor {
@@ -18,16 +19,20 @@ export interface DisplayCacheStatus {
 export interface DisplayCacheOptions {
   /** Background whole-folder previews must not evict recently viewed frames. */
   retain?: boolean;
+  /** Give an exact finished fit precedence over pending auxiliary pictures on disk. */
+  finishedFit?: boolean;
 }
 
-const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 512 * 1024 * 1024;
 const DEFAULT_MEMORY_BYTES = 128 * 1024 * 1024;
 let memoryCap = DEFAULT_MEMORY_BYTES;
 let memoryBytes = 0;
 let memoryGeneration = 0;
 const recent = new Map<string, { image: RgbaImage; bytes: number }>();
 const reading = new Map<string, Promise<RgbaImage | null>>();
-type Writeback = { key: string; image: RgbaImage; done: (stored: boolean) => void };
+// Queue keys only. A tile evicted from the bounded RAM cache can be regenerated.
+const tileWrites = new Set<string>();
+type Writeback = { key: string; image: RgbaImage; finishedFit: boolean; done: (stored: boolean) => void };
 let pendingWrite: Writeback | null = null;
 let writer: Promise<void> | null = null;
 let clearing: Promise<void> | null = null;
@@ -76,7 +81,7 @@ export function forgetDisplayMemoryCache(key: string | null): void {
 }
 export function clearDisplayMemoryCache(): void {
   memoryGeneration++;
-  recent.clear(); reading.clear(); memoryBytes = 0;
+  recent.clear(); reading.clear(); tileWrites.clear(); memoryBytes = 0;
 }
 /** Kept injectable so memory-pressure paths and small-budget tests use the
  * same eviction policy as the default 128 MiB recent-picture cache. */
@@ -127,10 +132,17 @@ export async function readDisplayCache(key: string | null, options: DisplayCache
   finally { if (reading.get(key) === task) reading.delete(key); }
 }
 function pumpWrites() {
-  if (writer || clearing || !pendingWrite) return;
+  if (writer || clearing || (!pendingWrite && !tileWrites.size)) return;
   writer = (async () => {
-    while (pendingWrite && !clearing) {
-      const job = pendingWrite; pendingWrite = null;
+    while ((pendingWrite || tileWrites.size) && !clearing) {
+      let job = pendingWrite; pendingWrite = null;
+      if (!job) {
+        const key = tileWrites.values().next().value!;
+        tileWrites.delete(key);
+        const tile = recent.get(key);
+        if (!tile) continue;
+        job = { key, image: tile.image, finishedFit: false, done: () => {} };
+      }
       let stored = false;
       try {
         const { data, ...metadata } = job.image;
@@ -155,10 +167,26 @@ export function writeDisplayCache(key: string | null, image: RgbaImage, options:
     // Inspect availability when the job settles, not when it was enqueued.
     const done = (stored: boolean) => resolve(generation === memoryGeneration && !clearing
       && (stored || peekDisplayCache(key) !== null));
+    const finishedFit = options.finishedFit === true;
+    if (pendingWrite?.finishedFit && !finishedFit) { done(false); return; }
     pendingWrite?.done(false);
-    pendingWrite = { key, image: picture, done };
+    pendingWrite = { key, image: picture, finishedFit, done };
     pumpWrites();
   });
+}
+/** Native detail can be displayed as soon as it is assembled. Persist the
+ * same RAM entries during idle writer slots, giving foreground Fit writes priority. */
+export function cacheNativeTile(key: string, image: RgbaImage): void {
+  if (!validKey(key) || !validImage(image) || clearing) return;
+  remember(key, image);
+  if (!inTauri()) return;
+  if (!recent.has(key)) {
+    void writeDisplayCache(key, image, { retain: false });
+    return;
+  }
+  const idle = !writer && !tileWrites.size;
+  tileWrites.add(key);
+  if (idle) setTimeout(pumpWrites, 0);
 }
 export async function displayCacheStatus(): Promise<DisplayCacheStatus | null> {
   if (!inTauri()) return null;
@@ -172,6 +200,7 @@ export async function setDisplayCacheDirectory(folder: string | null): Promise<v
 }
 export async function clearDisplayCache(): Promise<void> {
   clearDisplayMemoryCache();
+  filmComparisons.clear(); tablePictures.clear();
   pendingWrite?.done(false); pendingWrite = null;
   const previous = clearing, active = writer;
   const task = (async () => {
@@ -182,4 +211,19 @@ export async function clearDisplayCache(): Promise<void> {
   clearing = task;
   try { await task; }
   finally { if (clearing === task) clearing = null; }
+}
+
+export interface DisplayDetail { image: RgbaImage; region: [number,number,number,number] }
+export async function readDisplayDetail(key:string|null,bounds:[number,number,number,number]):Promise<DisplayDetail|null>{
+  if (!validKey(key)||clearing||!inTauri()) return null;
+  const generation=memoryGeneration;
+  try {
+    const bytes=await invoke<ArrayBuffer>('frame_cache_region',{key,bounds});
+    if(generation!==memoryGeneration||clearing)return null;
+    const {header,payload}=decodeFrame(new Uint8Array(bytes));
+    const h=header as {hit:boolean;metadata?:{image:Omit<RgbaImage,'data'>;region:DisplayDetail['region']}};
+    if(!h.hit||!h.metadata)return null;
+    const image={...h.metadata.image,data:payload};const region=h.metadata.region;
+    return validImage(image)&&region?.length===4&&region.every(Number.isFinite)?{image,region}:null;
+  }catch{return null;}
 }

@@ -1,3 +1,5 @@
+import type * as ControlsModule from '../controls/controls';
+import type * as I18nModule from '../i18n';
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -7,8 +9,9 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('../host/transport', () => ({ inTauri: () => true }));
 vi.mock('../host/client', () => ({ host: () => ({ memoryReport: async () => ({ total_bytes: 10 }), diagnostics: async () => ({ launch: { program: 'D:/private/host.exe' }, stderr_tail: ['private.NEF'] }) }) }));
 vi.mock('../platform', () => ({ platform: () => ({ pickSave: mocks.pickSave, pickFolder: mocks.pickFolder }) }));
-vi.mock('../i18n', () => ({ tz: (s: string) => s }));
-vi.mock('../controls/controls', () => ({
+vi.mock('../i18n', async (original) => ({ ...await original<typeof I18nModule>(), tz: (s: string) => s }));
+vi.mock('../controls/controls', async original => ({
+  ...await original<typeof ControlsModule>(),
   ToggleRow: (p: { label: string; disabled: boolean; on: boolean; onChange: (v: boolean) => void }) => <button disabled={p.disabled} onClick={() => p.onChange(!p.on)}>{p.label}</button>,
   PillMenu: () => <div />,
 }));

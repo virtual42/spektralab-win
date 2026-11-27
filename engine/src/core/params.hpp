@@ -213,6 +213,17 @@ struct OverscanParams {
     // pictures, the second starting one advance (19.00 mm) along the film,
     // and the gate is exposed twice on one strip.
     bool pair = false;
+    // API-SPEC §21.3 (2026-11-09): the holes a 120 film carries.
+    // `none` (every 120 format as before) | `ks65`: 65 mm motion-picture film
+    // slit to 120, whose KS perforations survive about 0.98 mm from the new
+    // edges and bite into the 56 mm gate. 120 formats only; 135 formats refuse
+    // anything but `none`. Hole phase: the frame seed's; the slitter's offset:
+    // the camera's.
+    std::string perforation = "none";
+    // API-SPEC §21.4: the lens's cos^4 falloff inside the gate,
+    // times this (1 = cos^4 for the format's lens). Picture only: never fog,
+    // leaks or the edge print. 0 = off, byte for byte.
+    double falloff = 0.0;
 };
 
 // RFC-031: the date back, exposed onto the negative from behind. 135 only by
@@ -227,6 +238,7 @@ struct DateImprintParams {
     // `text` there alone, as before.
     std::string data_text;
     std::string placement = "frame";
+    // Preserve the Windows default for existing sidecars.
     double exposure_ev = 3.5;        // red-layer exposure above 18 % grey (RFC-031 §3.3)
     // RFC-031 §8 (2026-10-01): three faces of one mechanism. lcd = seven
     // segments, slanted; dots = a dot-matrix date, upright; data = shooting
@@ -236,6 +248,28 @@ struct DateImprintParams {
     std::string corner = "br";       // frame placement: br | bl | tr | tl, in the film's frame (the camera held level)
     double inset_x = 3.0;            // mm from the gate's side to the text (frame placement)
     double inset_y = 2.4;            // mm from the gate's top/bottom to the text (frame placement)
+    // API-SPEC §21.2 (2026-11-09): where `data_text` goes. `gap` =
+    // between frames, as before, byte for byte | `perfs` = the Pentax MZ-S
+    // line: one `|`-separated field per gap between perforations on the top rebate.
+    std::string data_placement = "gap";
+    // The roll's leader block (MZ-S, before frame 1), `|`-separated, drawn
+    // only when `overscan.frame_number` is 1 and `data_placement` is `perfs`.
+    std::string data_leader;
+};
+
+struct LeakParams {
+    // off | auto | band | wash | spot. spot: every format since 2026-11-15 (120 only before). The edge
+    // burn was `edge` here on 2026-11-15; since 2026-11-16 it is `edge` below, beside the kind.
+    std::string kind = "off";
+    double amount = 1.0;             // 0..4, on overscan.fog's scale
+    double rate = 1.0;               // 0..1, the chance this frame shows the camera's leak
+    double front = -1.0;             // -1 = the camera seed's; 0..1 = the core's share of front light
+    // API-SPEC §21.8 (2026-11-15): 0 = the leak's draws are the camera's and the frame's, as before;
+    // non-zero seeds both leak streams (camera 21, frame 22) from it, and nothing else in the render moves.
+    int seed = 0;
+    // API-SPEC §21.9 (2026-11-16): the edge burn's strength, 0..4 on `amount`'s scale; 0 = none. Its own,
+    // beside the kind's: a frame can have a band and the edge burn, each at its strength.
+    double edge = 0.0;
 };
 
 struct FilmRenderParams {
@@ -246,6 +280,7 @@ struct FilmRenderParams {
     GlareParams glare;
     OverscanParams overscan;
     DateImprintParams date_imprint;
+    LeakParams leak;
 };
 
 // RFC-024: the virtual contrast mask, a neutral spatial gain on the
@@ -316,7 +351,13 @@ struct SceneLatitudeParams {
 bool is_known_scene_latitude_norm(const std::string& norm);
 bool is_known_camera_filter(const std::string& name);
 
+constexpr double kSceneCurveStops = 8.0;
+constexpr size_t kSceneCurveRows = 5;
+bool parse_scene_curve(const std::string& text, std::vector<float>& table, size_t& n, std::string& error);
+
 struct CameraParams {
+    std::string scene_curve;
+    std::string local_scene_masks;
     double exposure_compensation_ev = 0.0;
     double exposure_baseline_ev = 0.0; // Frozen meter, applied before scene placement when AE is off.
     bool auto_exposure = true;
@@ -371,6 +412,7 @@ struct ScannerParams {
 };
 
 struct GeometryParams {
+    double vertical=0, horizontal=0;
     double crop_x = 0.0, crop_y = 0.0, crop_w = 1.0, crop_h = 1.0;
     double rotation_deg = 0.0;
     int quarter_turns = 0;
@@ -378,7 +420,7 @@ struct GeometryParams {
 
     bool is_identity() const {
         return crop_x == 0.0 && crop_y == 0.0 && crop_w == 1.0 && crop_h == 1.0 &&
-               rotation_deg == 0.0 && (quarter_turns % 4) == 0 && !flip_h && !flip_v;
+               vertical == 0.0 && horizontal == 0.0 && rotation_deg == 0.0 && (quarter_turns % 4) == 0 && !flip_h && !flip_v;
     }
 };
 
@@ -390,7 +432,7 @@ struct GeometryParams {
 // not implemented" -- so the two are constructed by name below.
 struct GamutCompressSpec {
     bool active = true;
-    std::string algorithm = "xy";              // input: "xy"; output: "cam16ucs" | "off"
+    std::string algorithm = "xy";              // Hanatos input or scanner output algorithm, as selected by IOParams
     double knee[3] = {0.0, 1.0, 6.0};
     bool lightness_compression_active = false;
     double lightness_compression[3] = {0.7, 1.0, 2.2};
@@ -545,6 +587,7 @@ bool is_known_exposure_method(const std::string& method);
 // pipeline rebuild rather than an in-place write.
 bool delta_needs_rebuild(const Json& delta);
 bool delta_touches_shoot(const Json& delta);
+Json changed_params(const Params& current, const Json& validated);
 
 // Writes a validated delta onto a tree in place. Stock fields are skipped:
 // they need a profile load and a rebuild, which is the caller's business.

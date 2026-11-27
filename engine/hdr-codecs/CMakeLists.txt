@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.24)
+project(spektralab_hdr_codecs LANGUAGES C CXX)
+# Built separately: the input host retains its pinned decoder. No two versions
+# of libheif share a link namespace, and no system codec is installed.
+find_package(JPEG REQUIRED)
+find_package(libheif CONFIG REQUIRED)
+find_path(UHDR_INCLUDE_DIR ultrahdr_api.h REQUIRED)
+find_library(UHDR_LIBRARY uhdr REQUIRED)
+add_library(spk_hdr_codecs SHARED bridge.cpp)
+target_compile_features(spk_hdr_codecs PRIVATE cxx_std_20)
+target_include_directories(spk_hdr_codecs PRIVATE ${UHDR_INCLUDE_DIR})
+target_link_libraries(spk_hdr_codecs PRIVATE ${UHDR_LIBRARY} heif JPEG::JPEG)
+target_compile_definitions(spk_hdr_codecs PRIVATE WITH_EXPERIMENTAL_GAIN_MAP=1)
+if(MINGW)
+    target_link_options(spk_hdr_codecs PRIVATE "$<$<CONFIG:Release>:-s>")
+    target_link_options(spk_hdr_codecs PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+set_target_properties(spk_hdr_codecs PROPERTIES PREFIX "")

@@ -82,6 +82,7 @@ P3 and the browser manages the monitor. It is not export gamut soft-proofing.
 |---|---|---|
 | `hello` | `{}` | `{protocol: 1, host_version, build_info, backend: {api: "vulkan", available, device_name, math_mode, render_core, error?}, capabilities: <spk_capabilities JSON> \| null, resources_dir, methods: [..]}` |
 | `ping` | `{}` | `{}` |
+| `set_preview_workload` | `{mode: "low" \| "balanced" \| "full"}` | `{}` — optional reader-thread control; applies to editor decoding, thumbnails and previews, including active Vulkan work. Full is the initial host policy. Exports use their ordinary budget. |
 | `shutdown` | `{}` | `{}` then exits 0 |
 | `params_schema` | `{}` | `<spk_params_schema JSON>` |
 | `print_lut_catalog` | `{}` | `<spk_print_lut_catalog JSON>` |
@@ -113,7 +114,7 @@ camera preview carries its own sRGB appearance, not the current film edits.
 White balance at decode (R2): `temperature_k` 2000–50000 and `tint` −150…150
 in the Adobe DNG SDK's definition (Robertson isotherms; tint = −3000 × the
 distance from the Planckian locus in CIE 1960 uv, positive is magenta) — the
-scale Lightroom/ACR use. The camera side is LibRaw's XYZ→camera matrix, so
+scale Lightroom/ACR use. The picker, As Shot and custom gains use the transform selected by LibRaw for the RAW decode. For an embedded DNG calibration this includes the selected illuminant, camera calibration and analog balance. The same matrix is used across the temperature range, so
 `as_shot` → `custom` with the same numbers reproduces As Shot (measured: mean
 difference 0.01/255). Both `compatible16` and `headroom` accept custom RAW white balance; raster inputs reject decode white balance. `lens_correction: true` uses the pinned Lensfun profile when the camera/lens match is unique; missing or ambiguous profiles and non-RAW inputs are explicitly `unsupported`
 (LibRaw supplies the sensor decode; bundled Lensfun supplies calibration).
@@ -125,14 +126,14 @@ What a file is decoded *to* (the engine develops linear ProPhoto RGB, top row fi
 |---|---|---|
 | `open` | `{path, decode?: {raw_mode?: "compatible16"\|"headroom", white_balance?: {mode: "as_shot"\|"custom", temperature_k?, tint?}, lens_correction?: boolean}, params?: <full or partial params JSON>}` | `{session: "<sid>", width, height, kind, metadata, params, detected_input, output_color_space, timings_ms: {decode, open}}` — any other `decode` key is `unsupported` |
 | `redecode` | `{session, decode}` | as `open` (same `session` id, params kept): decode the session's file again with other decode settings. The engine session is replaced; on failure the old one is untouched (R2) |
-| `close` | `{session}` | `{}` |
+| `close` | `{session, keep_source?: boolean}` | `{}`. On photo navigation, the desktop can retain one decoded RAW source for up to 60 seconds and 640 MiB. A subsequent `open` checks the source revision and decode settings. A hit reports `timings_ms.source_reused=true` and zero decode time. Closing normally releases the session and its images. |
 | `render_source` | `{session,display:"srgb"\|"display-p3",long_edge?,generation?}` | `{image,generation,source:"decoded"}` + RGBA8 of the current decoded source; film/grade edits do not affect it |
-| `pick_neutral` | `{session,x,y,side?:"left"\|"right"}` | `{temperature_k,tint}` from calibrated RAW source, normalized whole-source coordinates and 5×5 patch. Pair requires `side`, rejects gap/edge/other-hole samples, removes that hole's exposure gain, and retains calibration on cache hits. Non-RAW is unsupported. |
-| `set_params` | `{session, delta: {...}}` | `{params}` (the delta is applied transactionally: on error the session is unchanged) |
+| `pick_neutral` | `{session,x,y,side?:"left"\|"right"}` | `{temperature_k,tint,limited?:true}` from calibrated RAW source. A valid patch past the controls returns a bounded setting (2000–50000 K, tint −150…150) with `limited:true`. Clipped, dark or uncalibratable samples are rejected. Uses normalized whole-source coordinates and 5×5 patch. Pair requires `side`, rejects gap/edge/other-hole samples, removes that hole's exposure gain, and retains calibration on cache hits. Non-RAW is unsupported. |
+| `set_params` | `{session, delta: {...}}` | `{params, invalidated}`. The host applies a valid edit atomically. A rejected edit preserves the preceding parameters, pipeline and print. Only changed values invalidate the render caches. For an entirely unchanged delta, the compatibility field `invalidated` still names the requested layer. |
 | `get_params` | `{session}` | `{params}` |
 | `solve` | `{session, target}` | `<spk_solve JSON>` |
 | `render` | `{session, tier: "live"\|"preview"\|"full", reprint?: bool, format: "rgba8"\|"rgba16", display?: "srgb"\|"display-p3"\|"prophoto", progress_id?}` | `{image, tier, reprinted: bool, negative_was_cached: bool, engine_progress_id, timings_ms: {engine, render, transform}}` + pixels |
-| `render_view` | `{session, tier, adjustments, geometry, display: "srgb"\|"display-p3", format?: "rgba8"\|"rgba16", long_edge?: 0, generation, progress_id?}` | `{image, tier, print_cached, generation, timings_ms: {print, post, readback, total}}` + requested display pixels |
+| `render_view` | `{session, tier, adjustments, geometry, display: "srgb"\|"display-p3", format?: "rgba8"\|"rgba16", long_edge?: 0, generation, progress_id?}` | `{image, tier, print_cached, generation, timings_ms: {print, post, readback, total, yield?}}` + requested display pixels. Optional `yield` measures time given to other GPU work during this request. |
 | `scene_latitude` | `{session, request: {...}}` | `<spk_scene_latitude JSON>` |
 | `overscan_geometry` | `{session}` | `<spk_overscan_geometry JSON>` |
 | `preview_stock_lut` | `{session, print_stock, tier?: "preview", format, display?}` | `{image, lut: <spk_preview_stock_lut JSON>}` + pixels; the LUT's own output space (catalog `output_color_space`) is the source of the transform |
@@ -227,6 +228,12 @@ from the baked colour-space primaries, not merely different profile labels.
 
 `export_frame` accepts JSON only (nonempty binary payloads are rejected):
 
+Batch overwrite requests may supply `protected_sources`, an array of original and
+pair-input paths for the complete batch. Both `export_frame` and `export_cineon`
+reject an output that identifies one of these files or the original of a protected
+variant, including filesystem aliases. Each request also protects its own inputs.
+The host advertises this check in `frame_options` as `protected-sources`.
+
 ```json
 {"session":"s1", "source_path":"D:/photos/example.ARW",
  "params":{"output_color_space":"ProPhoto RGB","output_cctf_encoding":true},
@@ -261,10 +268,20 @@ limits the final cropped result; zero keeps its native dimensions. The print
 cache depends on session, source size and film/print parameters. Grade,
 geometry, size and display changes reuse it and do not generate new grain.
 
+The Windows Mac-alignment batch 1 adds neutral-default `adjustments.vibrance`,
+eight-band `hsl`, 3×3 `channelMixer` offsets and five-channel
+`curves.parametric`. Their ranges, composition order and compatibility rules
+are specified in [API-SPEC §20](../API-SPEC-callable-render-service.md#20-windows-global-grade-additions-mac-alignment-batch-1).
+These are post-processing fields shared by view, export, proof and pair holes;
+they do not invalidate the film print cache. They require the matching new
+host and shaders, not an older host accepting unknown JSON fields.
+
 An optional `scene_placement` carries target-independent copied placement
 intent (highlight/shadow pullback, rolloff, maximum lift, norm and percentiles).
 After applying the source/decode/film snapshot, the host obtains that target's
 `scene_latitude` fit and applies its complete `params_delta` before rendering.
+
+The host accepts paper development, camera and enlarger diffusion, spectral reconstruction, gamut methods and direct-slide scan correction over the same `open` and `set_params` fields. `params_schema` gives their defaults and ranges. [Photographic simulation fields](../API-SPEC-callable-render-service.md#windows-photographic-simulation-controls)
 An invalid or incomplete fit rejects the job; it never silently drops the edit.
 
 ### Export soft proof (`render_proof`, additive, protocol 1)
@@ -447,8 +464,8 @@ is not exposed as a fictitious Windows cap.
 The Tauri `frame_cache_status`, `frame_cache_configure({capBytes})` and
 `frame_cache_clear` commands control only checked display-cache entries. The UI
 allows 0–64 GiB (0 disables caching), shows actual usage/path and refreshes after
-configuration or clearing. The store's 64 MiB per-entry limit and source/engine
-fingerprints remain enforced by Rust. Original images, sidecars and exports are
+configuration or clearing. The default disk budget is 16 GiB. Rust enforces a
+512 MiB per-image limit and validates source and engine fingerprints. Original images, sidecars and exports are
 not cache entries. Browser-only development explicitly reports these native
 controls as unavailable.
 
@@ -549,9 +566,12 @@ The bundled agent layer is a distinct user protocol, documented in
 `AGENTS-CLI.md`. It exposes the pinned Mac's twelve strict tools and edit schema,
 reuses TypeScript snapshot/wire/export helpers, and uses this native host for
 all image operations. A persistent MCP workspace retains one host/session.
-The app's `--agent-files` mode reuses the native SidecarStore and serves only
+The app's `--agent-files` mode reuses the native SidecarStore and serves
 status, access-checked begin/end, sidecar load/save, saved recipe reads, and
-the two pixel-affecting app rendering preferences. Each tool freezes the latter
+the two pixel-affecting app rendering preferences. On Windows the internal
+`host_program {}` request, under the same lease, returns the path of the
+bundled host. A deeply nested installation uses an existing short filename
+when the volume provides one. Each tool freezes the rendering preferences
 once; only a missing preference file permits the shared defaults.
 An OS lease excludes simultaneous GUI batches/agent operations and dies with
 the owner process. A UI timeout ends only its wait: the native operation keeps
@@ -567,3 +587,126 @@ content is limited to requested small JPEG previews, whose temporary files are
 removed after reading. Source photographs and occupied explicit preview paths
 are protected. Access is off initially, rechecked on every tool, and revoking
 it affects the next call without restarting MCP.
+
+### Windows optical alignment extensions
+
+`params_schema` includes camera diffusion, independent image leaks/edge burn, new still/cine overscan formats and date data placement (see the root API specification, “Windows optical alignment”). All are shoot-side edits and invalidate the negative. Meter keys include diffusion and physical pitch because those change the scene seen by the meter.
+
+`hello.view_options` advertises `watermarks`. `render_view`, `render_proof` and `export_frame` accept `adjustments.watermarks`, an ordered array of enabled PNG layers with `base`/`post` stage and normalized placement. PNG decoding is cached by path, size and modification time; the request owns decoded assets for its whole render. Compositing runs in the shared Vulkan view path. Private export snapshots carry the same asset references; missing active assets fail instead of producing an incomplete file. PNG alpha/rotation and exact TIFF/proof/private-export equality are covered by `engine/tests/host_watermark.py` with generated fixtures.
+# Windows local-edit view extensions
+
+`hello.view_options` includes `local_masks`. `render_view`, `render_proof` and
+`export_frame` accept `adjustments.masks` in the local-mask shape documented in
+the callable-render API. The normal snapshot and private-session batch paths
+consume the same frozen arrays. No mask is read from mutable UI state while a
+job runs. Scene masks travel in `params.local_scene_masks` and invalidate the
+negative; finished masks reuse it. A brush component stores its first stroke and
+an optional ordered `additionalStrokes` array. Each entry paints or erases within
+that component. A pen lift starts a fresh path and creates an individual undo step.
+
+Both `geometry` and `source_geometry` accept `vertical`/`horizontal` angles in
+−30…30 degrees. Edge coordinates tolerate floating-point roundoff. A rotated
+rectangle may have a negative unrotated origin when its transformed corners
+fit the source. Individual frames in a pair use the same corner validation. The same crop is accepted by live and full views, proof and
+export. `geometry.printCrop` is an optional second geometry applied to
+the finished print, after the primary crop and before post watermarks and output
+resizing. It cannot contain another `printCrop`. The second crop is not an engine
+SHOOT parameter. Sidecars keep this value as a separate root `printCrop` to
+distinguish it from negative framing; the nested form is a view request detail.
+
+`pick_print_neutral` accepts a single-photo `session`, source-of-print normalized
+`x`, `y`, and optional `no_film`. It samples a 5×5 patch of the ungraded print in
+encoded ProPhoto RGB and returns `temperature` and `tint` in the actual post-grade
+control units. Clipped patches, out-of-range coordinates and corrections beyond
+the controls are refused. It does not change RAW decode settings or the session's
+film parameters. The UI commits the result through the normal undo/save path and
+discards a reply if the photo or edit changed while sampling.
+
+
+## Windows library/platform alignment extensions
+
+The framing and transport version are unchanged. Feature callers check `hello.methods`.
+
+- `scene_latitude` request `include_curve_histogram: true` adds optional
+  `scene.curve_histogram`: `lo_ev=-8`, `hi_ev=8`, and 64 normalized bins each
+  for `luma`, `red`, `green`, `blue`. It samples the meter frame through the
+  current diffusion, geometry, exposure, latitude, local masks and scene curve;
+  the curve axes include film exposure. It uses a separate pipeline/cache and
+  does not change the original latitude statistics or medium response.
+- `segment_source {session, progress_id?}` returns model identity and instances
+  with `classId`, confidence, normalized box and 28×28 byte probability raster.
+  It works on the decoded source. The method is advertised when the local
+  ONNX runtime is present. Each recipe checks its own optional weights on
+  demand; a model installed while the host is running is immediately usable.
+  Embedded depth and saved rasters can be used without weights. Results become ordinary
+  `kind: raster` mask parts with normalized box points; the saved mask is used
+  by later previews and exports without model inference. Cancellation is local.
+- `read_lcp {path}`, `read_lcp_directory {path}` and `embedded_lens {path}` are
+  read-only local parsers. Directories are bounded; the reply reports skipped
+  and limited entries. Decode snapshots accept `lens_profile` (version 1,
+  name, normalized cx/cy, bounded radial values), `lens_strength` in 0…2 and
+  `lens_hide_edges`. Unsupported embedded formats fail explicitly.
+- `open_pair` / `update_pair` accept schema 2 `kind: doubleExposure`, `mix` in
+  0…1, `aspect`, and the existing left/right source/decode/geometry/placement
+  records. The sources overlap in scene-linear light. `overscan_pair: true`
+  is refused on this session, including later parameter/snapshot updates.
+  Schema 1 remains half-frame; the new file extension is `.spektradouble`.
+- Export snapshots accept mutually exclusive `long_edge`, `short_edge` and
+  `megapixels` targets, never upscaling. `format: heif` writes an SDR HEIF.
+  `hdr: true` is available only for JPEG/HEIF in sRGB or Display P3, with
+  `hdr_headroom` in (1,16]; it refuses film bypass, DI and legacy EDR. The same
+  complete frame/geometry/adjustment snapshot feeds the SDR base and gain map.
+  `render_proof` is an SDR proof of the base image, not a floating HDR preview.
+- `hdr_curve {session, headroom}` returns grain-aware 256-sample Ks/rho tables
+  derived from the current medium, with top/lo/hi/kappa/rho_max/detail_clamp.
+  Scene-local edits cannot change the medium probe.
+- `hdr_display {self_test?}` reports Windows display capability; self-test also
+  verifies float target, swap chain and shader readback above SDR white.
+  `hdr_view` accepts an immutable export-frame snapshot plus hdr_headroom,
+  follow_display, toggle_space and language (en/zh-Hans/zh-Hant/ja). It opens
+  a native scRGB snapshot window and returns an HDR histogram/peak. Display
+  following is refreshed for the actual window monitor; OS settings are read,
+  never changed. The WebView canvas remains SDR.
+- Display requests accept `gamut_check: none | srgb | adobe-rgb`. This warning
+  is refused for export requests and excluded from persistent frame caches.
+- `compose_sheet` accepts path, width_mm, height_mm, dpi, background (#RRGGBB),
+  format (tiff16/png/jpeg), progress_id and up to 200 items. Each item carries
+  `placement {x,y,width,height,angle}` in millimetres/degrees and a frozen
+  `render` export snapshot. It renders complete prints, composes in linear
+  light, and writes with ICC/DPI. No overwrite; maximum 64 MP and 16384 px on
+  either axis. One cancellation id covers nested renders and final writing.
+
+The library API is in the Rust file service, not the render host:
+`library_call` / agent `library_operation` share versioned JSON documents,
+workspace leases and independent variant/sidecar identities. See
+[Windows library storage](../architecture/windows-library.md). In-memory and
+persistent edit histories remain frontend-owned. Disk frame-cache v2 uses
+SHA-256 protected 128-row stripes; region reads return display-only patches
+that must never be used by offscreen output.
+
+## Windows local photo editing
+
+* `open.decode.capture` and `redecode.decode.capture` accept optional `noise` (0–100) and six signed RGB primary hue/saturation values in `primaries` (−100 to 100). This runs on orientation-correct linear ProPhoto input for RAW and encoded photographs. The same decode snapshot travels with private exports and pair inputs.
+* The desktop maps finished-image brush coordinates through the display geometry and the optional `render_view.mask_frame`. The frame contains the decoded source `width` / `height` and row-major 3×3 `gate` and `source` matrices. After undoing the display crop, apply `gate`, reject coordinates outside the exposure gate, then apply `source` to obtain the stored mask UV.
+* Both mask stages accept optional `amount` from 0 to 200 (default 100). This scales the layer's edits independently of its opacity, feather and geometry. Scene highlights/shadows use linear input luminance relative to 18% grey. Finished masks accept `localHue` in degrees (±180), signed `shadowLum`, `middleLum`, `lightLum` (±100), and negative sharpening for softening.
+* Global and local finishing grades support at most eight `swatches`. A swatch carries encoded ProPhoto `rgb[3]`, `range` (0.01–1), `widths[3]` for H/S/L (0.02–2), and independent `hue`, `saturation`, `luminance` shifts (±100). The original single-sample fields remain readable. A migrated swatch with `legacy:true` preserves its original HSV matching.
+* `render_view`, proof and normal/batch image export consume optional `adjustments.grade` and `adjustments.masks[].grade` before final geometry and output conversion. `working_sample: true` on a display request with `long_edge` in 1–512 returns an encoded ProPhoto working sample for the point-colour picker. The vectorscope and selection display are UI-only.
+* `segment_source(session, progress_id, recipe)` returns `{width,height,bytes,origin}`. Bytes are a base64 unsigned-grey plane in oriented source coordinates, long edge 512. With `target: depth`, 255 is near. Without a recipe the existing instance-detection contract applies. Object prompts support point, box (ordered corners), or stroke in normalized coordinates. Person indexes follow horizontal order, zero-based. Missing targets and missing weights return a visible error with the edit untouched.
+
+### Windows classic mask composition and finishing
+
+Both mask stages accept an ordered list without a fixed layer count. Each component can carry a name and an inverse flag. Consecutive components with the same nonempty `groupId` combine internally before `groupJoin` and optional `groupInvert` apply the resulting selection to the parent. Brush and gradient coordinates refer to the source. Packed rasters carry their model resolution. Component geometry is shared across enabled layers and sampled at output resolution. A feathered field is convolved separately.
+
+Finished black and white point values accept −100 through +100. Global and local wheels share the same normalized shadow, midtone and highlight weights. Blending sets their width, with 50 as the default. Mask point curves accept `grade.channelCurves.red`, `green` and `blue` in addition to the composite curve. Scene curve readouts are in stops relative to middle grey, from −8 to +8 EV.
+
+The Windows CLI file helper accepts a saved photo document up to the native 64 MiB header budget so a global edit preserves existing local selections. Other file-helper requests retain their 2 MiB limit. The public edit-patch limit applies to the requested changes.
+
+Local recognition reports `mask-source` while preparing an oriented sRGB guide with a maximum long edge of 1333 pixels. It then reports `mask-detection` or `mask-selection` with the actual `guide_width` and `guide_height`. Both recognition and stock comparison preserve the source aspect ratio, rounded to whole pixels. The CPU inference worker owns its input and shares the current photo’s detections and most recent face parsing across part selections. Requests with a progress ID can be cancelled while queued or active. On a source replacement the host discards its guide. The editor also checks the session and photo before saving a result.
+
+For on-demand film comparison, `open` accepts `preview_of` with the editor session ID and its matching path. The new, privately owned session starts from the current decode sampled in linear ProPhoto at a maximum long edge of 800 pixels. Its dimensions describe this preview. The editor uses the original session and file for editing and export.
+
+A tagged `render_view` emits `view` when native processing begins. Cancellation is checked between Vulkan submissions, including optical blur bands on large images. Leaving a crop or selecting a different frame can interrupt its obsolete full view and filmstrip readback. Interactive crop editing uses the live view until confirmation.
+
+### Native display detail
+
+A host advertising `detail_grid` in `view_options` accepts `detail_grid: [columns, rows, left, top, right, bottom]` on full-tier `render_view` with native output size. Coordinates are integer cells (1–256 per axis), with exclusive right and bottom. The reply adds `detail_size: [width, height]` for the complete finished raster. Each cell boundary is the integer floor of the cell coordinate times the full dimension divided by the axis cell count. The payload contains only that rectangle, after grading and geometry, with identical format and colour conversion to the complete display frame. File and proof requests keep their own output sizing.

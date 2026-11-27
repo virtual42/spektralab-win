@@ -6,13 +6,10 @@
 // is the scale Lightroom, ACR and -- to the extent it is documented -- Core
 // Image's CIRAWFilter use, so a value means roughly what it means on macOS.
 //
-// The camera side is LibRaw's own XYZ->camera matrix (`cam_xyz`, the
-// DNG/Adobe ColorMatrix for D65), applied to the illuminant's XYZ: the
-// neutral's camera response, whose reciprocal is the multiplier set. One
-// matrix, not the DNG SDK's interpolation between two calibration
-// illuminants, so far from D65 the mapping is an approximation; As Shot is
-// computed the same way in reverse, which keeps "As Shot" -> custom with the
-// same numbers a no-op (checked by host_smoke.py).
+// The picker, As Shot and custom gains use the same XYZ-to-camera transform
+// as the RAW decode. Embedded DNG transforms include the calibration and
+// analog balance that LibRaw selected. Other cameras use LibRaw's table.
+// Temperature changes use this single transform across the slider range.
 #pragma once
 
 #include <array>
@@ -34,8 +31,12 @@ bool multipliers_for(const LibRaw& raw, double temperature_k, double tint, std::
 // Undo only the source decoder's matrix and chosen WB on an unclipped neutral
 // patch. No film/print/postprocess pixels are used. Same single-D65-camera-matrix
 // approximation as multipliers_for(), without reopening or retaining LibRaw.
+struct NeutralWhiteBalance {
+    double temperature_k = 0, tint = 0;
+    bool limited = false;
+};
 bool neutral_temperature_tint(const spk::io::RawMetadata& metadata,
                               const std::array<double, 3>& linear_prophoto,
-                              double& temperature_k, double& tint, std::string& error);
+                              NeutralWhiteBalance& pick, std::string& error);
 
 }  // namespace spkhost

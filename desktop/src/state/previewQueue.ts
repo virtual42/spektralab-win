@@ -17,6 +17,8 @@ export interface PreviewQueueSnapshot {
   readonly current: PreviewJob | null;
   readonly paused: boolean;
   readonly foregroundBusy: boolean;
+  readonly suspended: boolean;
+  readonly waitingForVisible: boolean;
 }
 
 export type PreviewJobResult = void | 'skipped';
@@ -34,11 +36,17 @@ export class PreviewQueue {
   private foregroundBusy = false;
   private disposed = false;
   private scheduled = false;
+  private visible = new Set<string>();
+  private visibleOnly = false;
+  private suspended = false;
+  private gap = 0;
+  private finishedAt = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private listeners = new Set<() => void>();
   private idleWaiters = new Set<() => void>();
   private snapshot: PreviewQueueSnapshot = Object.freeze({
     total: 0, completed: 0, skipped: 0, failed: 0, pending: 0,
-    current: null, paused: false, foregroundBusy: false,
+    current: null, paused: false, foregroundBusy: false, suspended: false, waitingForVisible: false,
   });
 
   constructor(private readonly run: PreviewRunner) {}
@@ -89,6 +97,30 @@ export class PreviewQueue {
     this.changed();
   }
 
+  setWorkload(gap: number, visibleOnly: boolean, suspended: boolean): void {
+    if (this.gap === gap && this.visibleOnly === visibleOnly && this.suspended === suspended) return;
+    this.gap = gap;
+    this.visibleOnly = visibleOnly;
+    this.suspended = suspended;
+    this.reschedule();
+  }
+
+  setVisiblePaths(paths: Iterable<string>): void {
+    this.visible = new Set(paths);
+    this.reschedule();
+  }
+
+  private reschedule(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.active && (this.suspended || !this.eligible(this.active.job.path))) this.active.controller.abort();
+    this.changed();
+  }
+
+  private eligible(path: string): boolean {
+    return !this.visibleOnly || path === this.currentPath || this.visible.has(path);
+  }
+
   /** The caller also invalidates the corresponding image cache. */
   invalidate(path: string): void {
     if (this.disposed) return;
@@ -100,6 +132,8 @@ export class PreviewQueue {
   }
 
   cancel(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
     this.entries.clear();
     this.active?.controller.abort();
     this.changed();
@@ -118,35 +152,46 @@ export class PreviewQueue {
   }
 
   private changed(): void {
-    let completed = 0, skipped = 0, failed = 0, pending = 0;
+    let completed = 0, skipped = 0, failed = 0, pending = 0, eligible = 0;
     for (const entry of this.entries.values()) {
       switch (entry.state) {
         case 'completed': completed++; break;
         case 'skipped': skipped++; break;
         case 'failed': failed++; break;
         case 'pending':
-          if (entry.job.path !== this.active?.job.path || entry.job.key !== this.active.job.key) pending++;
+          if (entry.job.path !== this.active?.job.path || entry.job.key !== this.active.job.key) {
+            pending++;
+            if (this.eligible(entry.job.path)) eligible++;
+          }
           break;
       }
     }
     this.snapshot = Object.freeze({
       total: this.entries.size, completed, skipped, failed, pending,
       current: this.active?.job ?? null, paused: this.paused, foregroundBusy: this.foregroundBusy,
+      suspended: this.suspended, waitingForVisible: pending > 0 && !eligible && !this.active,
     });
     for (const listener of this.listeners) listener();
     this.schedule();
   }
 
   private schedule(): void {
-    if (this.scheduled || this.disposed || this.active || this.paused || this.foregroundBusy) return;
+    if (this.scheduled || this.timer || this.disposed || this.active || this.paused || this.foregroundBusy ||
+      this.suspended || !this.snapshot.pending || this.snapshot.waitingForVisible) return;
+    const remaining = this.gap - (Date.now() - this.finishedAt);
+    if (remaining > 0) {
+      this.timer = setTimeout(() => { this.timer = undefined; this.schedule(); }, remaining);
+      return;
+    }
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      if (this.disposed || this.active || this.paused || this.foregroundBusy) return;
+      if (this.disposed || this.active || this.paused || this.foregroundBusy || this.suspended) return;
       const entries = [...this.entries.values()];
       const index = entries.findIndex((entry) => entry.job.path === this.currentPath);
       const preferred = index < 0 ? [] : [entries[index], entries[index + 1], entries[index - 1]];
-      const next = [...preferred, ...entries].find((entry) => entry?.state === 'pending');
+      const ready = (entry: Entry | undefined) => entry?.state === 'pending' && this.eligible(entry.job.path);
+      const next = preferred.find(ready) ?? entries.find(entry => this.visible.has(entry.job.path) && ready(entry)) ?? entries.find(ready);
       if (!next) return;
       const active: Active = { job: next.job, controller: new AbortController() };
       this.active = active;
@@ -167,6 +212,7 @@ export class PreviewQueue {
       // after abort is still obsolete and must not complete the replacement job.
       if (!active.controller.signal.aborted && entry?.job.key === active.job.key) entry.state = state;
       this.active = null;
+      this.finishedAt = Date.now();
       for (const resolve of this.idleWaiters) resolve();
       this.idleWaiters.clear();
       this.changed();

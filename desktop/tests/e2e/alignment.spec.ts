@@ -37,6 +37,7 @@ test('film edge locks format controls and releases the saved custom dimensions',
   await field.fill('42'); await field.press('Enter');
   await page.getByTestId('film-format-side').click();
   await page.getByRole('menuitem', { name: 'Long', exact: true }).click();
+  await page.locator('#rail-tab-process').click();
   await page.getByTestId('film-edge-enable').click();
   await expect(size).toBeDisabled();
   await expect(size).toHaveAttribute('title', /Set by Film Edge/);

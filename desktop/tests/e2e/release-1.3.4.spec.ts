@@ -15,6 +15,69 @@ const state = (page: Page, expr: string) =>
 const language = (page: Page, value: string) => page.evaluate((v) => (window as unknown as { __spk: { settingsStore: {
   getState(): { set(k: string, v: string): void } } } }).__spk.settingsStore.getState().set('language', v), value);
 
+test('film selection retains the manual paper until the recommended pairing is chosen', async ({ page }) => {
+  await openRoll(page);
+  await language(page, 'en');
+  const film = page.getByTestId('film-list');
+  const paper = page.getByTestId('paper-list');
+  const vision = paper.locator('[data-stock="kodak_2383"]');
+  const endura = paper.locator('[data-stock="kodak_portra_endura"]');
+
+  await vision.click();
+  await film.locator('[data-stock="kodak_ektar_100"]').click();
+  await expect(endura).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Control+,');
+  await page.getByTestId('film-paper-rule').click();
+  await page.getByRole('menuitem', { name: /Keep compatible manual choice/ }).click();
+  await page.keyboard.press('Escape');
+  await film.locator('[data-stock="kodak_portra_400"]').click();
+  await vision.click();
+  await film.locator('[data-stock="kodak_ektar_100"]').click();
+  await expect(vision).toHaveAttribute('aria-selected', 'true');
+
+  await page.locator('[data-section="film"] button[aria-label="More"]').click();
+  await page.getByTestId('use-recommended-paper').click();
+  await expect(endura).toHaveAttribute('aria-selected', 'true');
+  await film.locator('[data-stock="cinestill_800t"]').click();
+  await expect(vision).toHaveAttribute('aria-selected', 'true');
+});
+
+test('the connected canvas modes select one view and auto balance lives in the first process panel', async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = JSON.parse(localStorage.getItem('ui2.settings') ?? '{}');
+    saved.panelOrder = { 'process/dateBack': 0, 'process/filmEdge': 1, 'process/lightLeaks': 2, enlarger: 3 };
+    localStorage.setItem('ui2.settings', JSON.stringify(saved));
+  });
+  await openRoll(page);
+  await language(page, 'en');
+  const modes = page.getByTestId('view-modes');
+  for (const label of ['Split', 'Original', 'Print']) {
+    await modes.getByRole('button', { name: label, exact: true }).click();
+    await expect(modes.locator('[aria-pressed="true"]')).toHaveText(label);
+    await expect(page.locator('.compare-line')).toHaveCount(label === 'Split' ? 1 : 0);
+  }
+  await page.getByRole('tab', { name: 'Process', exact: true }).click();
+  const process = page.locator('#rail-panel-process');
+  const first = process.locator('[data-section="enlarger"]');
+  await expect(first).toBeVisible();
+  await expect(page.getByTestId('process')).toHaveText('Auto balance');
+  expect(await first.evaluate(el => el.previousElementSibling === null)).toBe(true);
+  await expect(first.getByRole('button', { name: /Move down/ })).toHaveCount(0);
+  expect(await process.locator('[data-section]').evaluateAll(nodes =>
+    nodes.map(n => (n as HTMLElement).dataset.section))).toEqual(['enlarger','dateBack','filmEdge','lightLeaks']);
+  for (const channel of ['Yellow', 'Magenta']) {
+    const slider = first.getByRole('slider', { name: channel, exact: true });
+    const value = first.locator('.parameter-row').filter({ has: page.getByRole('slider', { name: channel, exact: true }) }).getByRole('textbox');
+    await value.fill('0.35');
+    await value.press('Enter');
+    await expect(slider).toHaveAttribute('aria-valuenow', '0.35');
+  }
+  await page.getByTestId('process').click();
+  for (const channel of ['Yellow', 'Magenta'])
+    await expect(first.getByRole('slider', { name: channel, exact: true })).toHaveAttribute('aria-valuenow', '0');
+  await expect(modes.locator('[aria-pressed="true"]')).toHaveText('Print');
+});
+
 test('CineStill 800T: the layer switch reads off and fixed, and the headroom sits under it', async ({ page }) => {
   await openRoll(page);
   await page.locator('[data-stock="cinestill_800t"]').click();
@@ -34,6 +97,8 @@ test("Don't Apply Film Simulation: one undo step, the film comes back when a fil
   await page.locator('[data-section="film"] button[aria-label="More"]').click();
   await page.getByTestId('no-film-toggle').click();
   await expect.poll(() => state(page, 's.sidecar.noFilm')).toBe(true);
+  await expect(page.getByTestId('histogram-toggle')).toHaveAttribute('aria-expanded','false');
+  await page.getByTestId('histogram-toggle').click();
   await expect(page.getByTestId('histogram')).toBeVisible();
   // The decoded source is on the canvas (render_source); the film settings are untouched.
   await expect.poll(() => state(page, 's.hello.methods.includes("render_source")')).toBe(true);

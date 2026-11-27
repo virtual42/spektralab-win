@@ -38,6 +38,7 @@
 // fault per buffer (RFC-011: a trivial pointwise node then costs 16 ms instead
 // of 4 at 45 MP).
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -46,6 +47,20 @@
 #include <vector>
 
 namespace spk::gpu {
+
+// A superseded desktop view can stop between synchronous Vulkan submissions,
+// including successive strips inside one optical node. No submitted command is abandoned.
+class ScopedCancellation {
+public:
+    explicit ScopedCancellation(const std::atomic<bool>& flag) : previous_(current_) { current_ = &flag; }
+    ~ScopedCancellation() { current_ = previous_; }
+    ScopedCancellation(const ScopedCancellation&) = delete;
+    ScopedCancellation& operator=(const ScopedCancellation&) = delete;
+    static bool requested() { return current_ && current_->load(std::memory_order_relaxed); }
+private:
+    const std::atomic<bool>* previous_;
+    inline static thread_local const std::atomic<bool>* current_ = nullptr;
+};
 
 // Opaque device memory. On Apple silicon this is shared storage, so
 // `contents()` is a pointer into the same pages the GPU reads -- no staging,
@@ -279,6 +294,9 @@ public:
     // False leaves the buffer unchanged; callers keep their existing copy path.
     // Metal deliberately uses that default to preserve its file-backed caches.
     virtual bool try_promote_persistent(Buffer*, size_t) { return false; }
+    // A discarded, exclusively held promoted negative may go back to scratch
+    // for the next shoot. Ordinary persistent storage keeps its original lifetime.
+    virtual void recycle_promoted(Buffer*) {}
 
     // A persistent allocation whose pages live in a **file** rather than in
     // the process's ledger (RFC-020 §4.7). Same lifetime as the pair below --
@@ -312,6 +330,20 @@ public:
     virtual BufferRef borrow(void* mtl_buffer, size_t bytes, std::string& error) = 0;
 
     virtual void* contents(Buffer* b) = 0;
+    /// Some Windows Vulkan compute buffers use system pages under memory pressure.
+    virtual bool uses_host_pages(const Buffer*) const { return false; }
+    // Nonzero when the device should stream film/print intermediates through
+    // the strip executor. The value is the target size of one RGB working band.
+    virtual size_t pressure_band_bytes(size_t) const { return 0; }
+    virtual BufferRef alloc_scanline_tile(size_t bytes, std::string& error) { return alloc(bytes, error); }
+    // Copy independent RGB rows between a full plane and a packed scanline tile.
+    virtual bool copy_rows(Buffer* dst, size_t dst_offset, size_t dst_stride,
+                           Buffer* src, size_t src_offset, size_t src_stride,
+                           size_t row_bytes, uint32_t rows, std::string& error) {
+        for (uint32_t y=0;y<rows;++y)
+            if (!copy(dst,dst_offset+y*dst_stride,src,src_offset+y*src_stride,row_bytes,error)) return false;
+        return true;
+    }
     virtual size_t size_bytes(Buffer* b) const = 0;
 
     // Explicit transfers keep device-local backends from needing a host

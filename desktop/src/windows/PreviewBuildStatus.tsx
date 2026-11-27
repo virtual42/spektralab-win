@@ -11,8 +11,10 @@ export function PreviewBuildStatus({ queue }: { queue: PreviewQueue }) {
   const finished = !state.current && state.completed + state.failed + state.skipped === state.total;
   const heading = finished
     ? tz('Camera preview preparation complete', '相机预览准备完成')
-    : state.paused
+    : state.paused || state.suspended
       ? tz('Camera previews paused', '相机预览已暂停')
+      : state.waitingForVisible
+        ? tz('Visible previews ready', '可见区域预览已就绪')
       : state.foregroundBusy
         ? tz('Camera previews waiting for editing', '相机预览等待编辑完成')
         : tz('Preparing camera previews', '正在准备相机预览');

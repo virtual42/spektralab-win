@@ -19,6 +19,9 @@ namespace spkhost {
 std::filesystem::path utf8_path(const std::string& utf8);
 std::string path_utf8(const std::filesystem::path& path);
 
+// Absolute path for native DLL and model loaders, including Win32 verbatim paths.
+std::filesystem::path absolute_native_path(const std::filesystem::path& path);
+
 // stdin/stdout in binary mode (Windows translates \n otherwise).
 void set_binary_stdio();
 

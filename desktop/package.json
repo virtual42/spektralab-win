@@ -1,18 +1,18 @@
 {
   "name": "spektralab",
   "productName": "SpektraLab",
-  "version": "1.3.4-beta.3",
-  "description": "SpektraLab — film and print emulation for Linux and Windows",
+  "version": "1.3.4-beta.4",
+  "description": "A spectral film and print darkroom with native Vulkan rendering for Windows and Linux",
   "license": "GPL-3.0-or-later",
   "author": {
     "name": "SpektraLab contributors"
   },
-  "homepage": "https://github.com/spektrafilm",
+  "homepage": "https://github.com/virtual42/spektralab-win",
   "private": true,
   "scripts": {
     "dev:web": "vite",
     "dev": "tauri dev",
-    "dev:mock": "SPEKTRALAB_MOCK_HOST=1 tauri dev",
+    "dev:mock": "node scripts/dev-mock.mjs",
     "build:web": "vite build",
     "build:agent": "node scripts/build-agent.mjs",
     "predev:web": "node scripts/copy-assets.mjs",

@@ -3,6 +3,7 @@
 #include "output.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <csetjmp>
 #include <cstring>
 #include <limits>
@@ -113,6 +114,10 @@ bool png_to(Sink sink, const uint8_t* rgb, uint32_t w, uint32_t h,
     png_set_IHDR(png, info, w, h, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
                  PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     png_set_compression_level(png, 3); // lossless, favour interactive export speed
+    if (exif && exif->resolution_dpi >= 36 && exif->resolution_dpi <= 1200) {
+        const auto density = png_uint_32(std::round(exif->resolution_dpi / .0254));
+        png_set_pHYs(png, info, density, density, PNG_RESOLUTION_METER);
+    }
     if (!icc.empty()) png_set_iCCP(png, info, "ICC Profile", PNG_COMPRESSION_TYPE_BASE,
                                    icc.data(), png_uint_32(icc.size()));
     if (!block.empty()) png_set_eXIf_1(png, info, png_uint_32(block.size()), const_cast<png_bytep>(block.data()));
@@ -175,6 +180,9 @@ bool jpeg_to(Sink sink, const uint8_t* rgb, uint32_t w, uint32_t h, int quality,
     codec->image_width = w; codec->image_height = h;
     codec->input_components = 3; codec->in_color_space = JCS_RGB;
     jpeg_set_defaults(codec.get());
+    if (exif && exif->resolution_dpi >= 36 && exif->resolution_dpi <= 1200) {
+        codec->density_unit = 1; codec->X_density = codec->Y_density = UINT16(std::round(exif->resolution_dpi));
+    }
     jpeg_set_quality(codec.get(), quality, TRUE);
     // Match the existing stb quality split; preserving the number alone would
     // silently reduce chroma resolution for the default Q92 and Q100 exports.

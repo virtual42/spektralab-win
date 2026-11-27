@@ -8,10 +8,28 @@
 
 namespace spkhost {
 
+const uint8_t* TiffBytes::view(size_t at, size_t length) const {
+    if (!in_range(at, length)) return nullptr;
+    if (d_) return d_ + at;
+    if (at >= window_start_ && at - window_start_ < window_.size() &&
+        length <= window_.size() - (at - window_start_)) return window_.data() + (at - window_start_);
+    if (!file_) return nullptr;
+    // Nearby IFD scalars share a small read. Pixel strips are requested only by the decoder.
+    window_.resize(std::min(n_ - at, std::max(length, size_t(4096))));
+    window_start_ = at;
+    file_->seekg(static_cast<std::streamoff>(at));
+    if (!file_->read(reinterpret_cast<char*>(window_.data()), static_cast<std::streamsize>(window_.size()))) {
+        window_.clear();
+        return nullptr;
+    }
+    return window_.data();
+}
+
 bool TiffBytes::header(uint32_t& first_ifd) {
-    if (n_ < 8) return false;
-    if (d_[0] == 'I' && d_[1] == 'I') little_ = true;
-    else if (d_[0] == 'M' && d_[1] == 'M') little_ = false;
+    const uint8_t* prefix = view(0, 8);
+    if (!prefix) return false;
+    if (prefix[0] == 'I' && prefix[1] == 'I') little_ = true;
+    else if (prefix[0] == 'M' && prefix[1] == 'M') little_ = false;
     else return false;
     if (u16(2) != 42) return false;
     first_ifd = u32(4);
@@ -19,13 +37,15 @@ bool TiffBytes::header(uint32_t& first_ifd) {
 }
 
 uint16_t TiffBytes::u16(size_t at) const {
-    if (!in_range(at, 2)) return 0;
-    return little_ ? uint16_t(d_[at] | (d_[at + 1] << 8)) : uint16_t((d_[at] << 8) | d_[at + 1]);
+    const auto* p = view(at, 2);
+    if (!p) return 0;
+    return little_ ? uint16_t(p[0] | (p[1] << 8)) : uint16_t((p[0] << 8) | p[1]);
 }
 
 uint32_t TiffBytes::u32(size_t at) const {
-    if (!in_range(at, 4)) return 0;
-    const uint32_t a = d_[at], b = d_[at + 1], c = d_[at + 2], e = d_[at + 3];
+    const auto* p = view(at, 4);
+    if (!p) return 0;
+    const uint32_t a = p[0], b = p[1], c = p[2], e = p[3];
     return little_ ? (a | (b << 8) | (c << 16) | (e << 24)) : ((a << 24) | (b << 16) | (c << 8) | e);
 }
 
@@ -41,11 +61,12 @@ size_t TiffBytes::type_size(uint16_t type) {
 
 bool TiffBytes::read_ifd(uint32_t at, Ifd& out, uint32_t* next) const {
     out.clear();
-    if (!in_range(at, 2)) return false;
+    if (!view(at, 2)) return false;
     const uint16_t count = u16(at);
-    if (!in_range(at + 2, size_t(count) * 12 + 4)) return false;
+    const size_t start = size_t(at) + 2;
+    if (!view(start, size_t(count) * 12 + 4)) return false;
     for (uint16_t i = 0; i < count; ++i) {
-        const size_t e = at + 2 + size_t(i) * 12;
+        const size_t e = start + size_t(i) * 12;
         Entry entry;
         const uint16_t tag = u16(e);
         entry.type = u16(e + 2);
@@ -60,22 +81,25 @@ bool TiffBytes::read_ifd(uint32_t at, Ifd& out, uint32_t* next) const {
         }
         out[tag] = entry;
     }
-    if (next) *next = u32(at + 2 + size_t(count) * 12);
+    if (next) *next = u32(start + size_t(count) * 12);
     return true;
 }
 
-bool TiffBytes::numbers(const Ifd& ifd, uint16_t tag, std::vector<double>& out) const {
+bool TiffBytes::numbers(const Ifd& ifd, uint16_t tag, std::vector<double>& out, uint32_t limit) const {
     out.clear();
     auto it = ifd.find(tag);
     if (it == ifd.end()) return false;
     const Entry& e = it->second;
     const size_t unit = type_size(e.type);
-    out.reserve(e.count);
-    for (uint32_t i = 0; i < e.count; ++i) {
+    const uint32_t count = std::min(e.count, limit);
+    const auto* values = view(e.value_at, size_t(count) * unit);
+    if (!values) return false;
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
         const size_t at = e.value_at + size_t(i) * unit;
         switch (e.type) {
-            case 1: case 7: out.push_back(d_[at]); break;
-            case 6: out.push_back(int8_t(d_[at])); break;
+            case 1: case 7: out.push_back(values[i]); break;
+            case 6: out.push_back(int8_t(values[i])); break;
             case 3: out.push_back(u16(at)); break;
             case 8: out.push_back(int16_t(u16(at))); break;
             case 4: case 13: out.push_back(u32(at)); break;
@@ -105,7 +129,7 @@ bool TiffBytes::numbers(const Ifd& ifd, uint16_t tag, std::vector<double>& out) 
 
 bool TiffBytes::number(const Ifd& ifd, uint16_t tag, double& out) const {
     std::vector<double> v;
-    if (!numbers(ifd, tag, v)) return false;
+    if (!numbers(ifd, tag, v, 1)) return false;
     out = v[0];
     return true;
 }
@@ -113,7 +137,8 @@ bool TiffBytes::number(const Ifd& ifd, uint16_t tag, double& out) const {
 bool TiffBytes::text(const Ifd& ifd, uint16_t tag, std::string& out) const {
     auto it = ifd.find(tag);
     if (it == ifd.end() || (it->second.type != 2 && it->second.type != 7)) return false;
-    const char* s = reinterpret_cast<const char*>(d_ + it->second.value_at);
+    const char* s = reinterpret_cast<const char*>(view(it->second.value_at, it->second.count));
+    if (!s) return false;
     size_t len = 0;
     while (len < it->second.count && s[len]) ++len;
     out.assign(s, len);
@@ -125,7 +150,9 @@ bool TiffBytes::bytes(const Ifd& ifd, uint16_t tag, std::vector<uint8_t>& out) c
     auto it = ifd.find(tag);
     if (it == ifd.end()) return false;
     const size_t len = type_size(it->second.type) * it->second.count;
-    out.assign(d_ + it->second.value_at, d_ + it->second.value_at + len);
+    const auto* value = view(it->second.value_at, len);
+    if (!value) return false;
+    out.assign(value, value + len);
     return true;
 }
 
@@ -160,6 +187,10 @@ void capture_exif_value(Metadata& meta, uint16_t tag, uint16_t type, uint32_t co
 void read_exif_metadata(TiffBytes& tiff, uint32_t ifd0, Metadata& meta) {
     TiffBytes::Ifd root;
     if (!tiff.read_ifd(ifd0, root)) return;
+    read_exif_metadata(tiff, root, meta);
+}
+
+void read_exif_metadata(TiffBytes& tiff, const TiffBytes::Ifd& root, Metadata& meta) {
     std::string s;
     double v;
     if (tiff.text(root, 0x010F, s)) meta.make = s;
@@ -172,8 +203,8 @@ void read_exif_metadata(TiffBytes& tiff, uint32_t ifd0, Metadata& meta) {
     if (!tiff.read_ifd(uint32_t(exif_at), exif)) return;
     for (const auto& [tag, entry] : exif) {
         const uint64_t bytes = uint64_t(TiffBytes::type_size(entry.type)) * entry.count;
-        if (bytes <= 65536 && tiff.in_range(entry.value_at, size_t(bytes)))
-            capture_exif_value(meta, tag, entry.type, entry.count, tiff.little(), tiff.data() + entry.value_at, size_t(bytes));
+        if (portable_exif_tag(tag) && bytes <= 16384)
+            capture_exif_value(meta, tag, entry.type, entry.count, tiff.little(), tiff.view(entry.value_at, size_t(bytes)), size_t(bytes));
     }
     if (tiff.number(exif, 0x829A, v) && v > 0) meta.shutter_s = v;
     if (tiff.number(exif, 0x829D, v) && v > 0) meta.aperture = v;

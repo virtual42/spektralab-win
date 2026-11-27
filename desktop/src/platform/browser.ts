@@ -2,6 +2,7 @@
 
 import type { AppPaths, FileEntry, Platform } from './index';
 import { decodePair } from '@shared/pair';
+import { browserLibrary } from './browserLibrary';
 
 const ROLL = '/mock/Roll 01';
 const NAMES = ['DSC_0001.NEF', 'DSC_0002.NEF', 'DSC_0003.NEF', 'DSC_0004.ARW', 'DSC_0005.ARW', 'IMG_0006.CR3', 'scan_0007.tif', 'scan_0008.jpg'];
@@ -38,7 +39,8 @@ export function browserPlatform(): Platform {
       const v = ls()?.getItem('sidecar:' + image);
       return v ? JSON.parse(v) : null;
     },
-    async sidecarSave(image, sidecar) {
+    async sidecarSave(image, sidecar, history) {
+      if (history) ls()?.setItem(`store:History/${history.name}`, JSON.stringify(history.value));
       ls()?.setItem('sidecar:' + image, JSON.stringify(sidecar));
       return 'localStorage:sidecar:' + image;
     },
@@ -48,7 +50,7 @@ export function browserPlatform(): Platform {
     agentChanges: async () => null,
     async pairCreate(folder, value) {
       if (decodePair(value)?.folder !== folder) throw new Error('Pair folder mismatch');
-      const path = `/mock/.pairs/Half-Frame Pair ${crypto.randomUUID()}.spektrapair`;
+      const path = `/mock/.pairs/${decodePair(value)?.kind==='doubleExposure'?'Double Exposure':'Half-Frame Pair'} ${crypto.randomUUID()}.${decodePair(value)?.kind==='doubleExposure'?'spektradouble':'spektrapair'}`;
       pairWrite(path, value); ls()?.setItem('pair:index', JSON.stringify([...pairPaths(), path]));
       return pairEntry(path);
     },
@@ -60,10 +62,15 @@ export function browserPlatform(): Platform {
       ls()?.removeItem(`pair:${path}`); ls()?.removeItem(`sidecar:${path}`);
       ls()?.setItem('pair:index', JSON.stringify(pairPaths().filter((p) => p !== path)));
     },
+    async watermarkImport(bytes) {
+      const binary = bytes.map(b => String.fromCharCode(b)).join('');
+      return `data:image/png;base64,${btoa(binary)}`;
+    },
     async storeRead(area, name) {
       const v = ls()?.getItem(`store:${area}/${name}`);
       return v ? JSON.parse(v) : null;
     },
+    libraryCall: request => browserLibrary(request, async paths => paths.flatMap(p => /\.[a-z0-9]+$/i.test(p) ? [{ path: p, name: p.split('/').pop()!, size: 1000, mtime_ms: Date.now() }] : entries(p))),
     async storeWrite(area, name, value) {
       ls()?.setItem(`store:${area}/${name}`, JSON.stringify(value));
     },

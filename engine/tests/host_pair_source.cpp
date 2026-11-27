@@ -48,6 +48,15 @@ int main(){try{
     spkhost::PairSource uncached;compose(uncached,pair,cold);equal(baseline,cold);
     require(cache.cached_bytes()==size_t(62)*83*3*2*2,"pair cache is not half-float RGB");
     for(unsigned y=0;y<83;++y)for(unsigned x=62;x<65;++x)for(unsigned c=0;c<3;++c)require(baseline.rgb[(y*127+x)*3+c]==0,"pair gap is not unexposed black");
+    {
+      auto overlay=pair;overlay.set("schemaVersion",Json(2.));overlay.set("kind",Json(std::string("doubleExposure")));overlay.set("aspect",Json(4./3));
+      spkhost::FloatImage first,second,mixed,raised;spkhost::PairSource double_cache;
+      overlay.set("mix",Json(0.));compose(double_cache,overlay,first);overlay.set("mix",Json(1.));compose(double_cache,overlay,second);
+      overlay.set("mix",Json(.25));compose(double_cache,overlay,mixed);require(mixed.width==128&&mixed.height==96&&description.advance==0,"double source is not overlaid full gates");
+      for(size_t i=0;i<mixed.rgb.size();++i)require(std::abs(mixed.rgb[i]-(.75f*first.rgb[i]+.25f*second.rgb[i]))<1e-7f,"double exposure mixed encoded/finished pixels instead of linear light");
+      auto upper=overlay.at("right");upper.set("exposureEV",Json(1.));overlay.set("right",upper);compose(double_cache,overlay,raised);
+      for(size_t i=0;i<raised.rgb.size();++i)require(std::abs(raised.rgb[i]-(.75f*first.rgb[i]+.5f*second.rgb[i]))<1e-7f,"independent exposure was applied after mixing");
+    }
     const auto key=spkhost::PairSource::signature(pair,params);
     left.set("print",parse(R"({"brightnessStops":2,"yFilterShift":5})"));left.set("adjustments",parse(R"({"exposure":1})"));pair.set("left",left);
     require(spkhost::PairSource::signature(pair,params)==key,"print/grade regenerated pair negative source");
